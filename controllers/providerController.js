@@ -3,6 +3,7 @@ const ProviderOffer = require('../models/ProviderOffer');
 const Transaction = require('../models/Transaction');
 const providerService = require('../services/provider.service');
 const { encryptSecret } = require('../utils/crypto');
+const { connectionFailure } = require('../utils/providerConnection');
 const {
     serializeProvider,
     sanitizeMetadata,
@@ -282,74 +283,38 @@ const testProviderConnection = async (req, res) => {
         const provider = await Provider.findById(id);
         if (!provider) return res.status(404).json({ success: false, message: 'Provider not found' });
 
-        const adapter = await providerService.getAdapterInstance(provider.name);
-
+        const adapter = await providerService.getAdapterInstance(provider.name, { providerId: id });
         const rawMeta = provider.metadata instanceof Map ? Object.fromEntries(provider.metadata) : (provider.metadata || {});
         const hasBalanceConfigured = provider.adapterType === 'vtpass' || provider.adapterType === 'vas2nets' || Boolean(rawMeta.balanceUrl);
+        const mode = hasBalanceConfigured ? 'balance' : rawMeta.variationsUrl ? 'variations' : 'ping';
 
-        let testResult = null;
-
-        if (hasBalanceConfigured) {
-            try {
-                const balRes = await adapter.checkBalance();
-                testResult = {
-                    success: balRes.success,
-                    mode: 'balance',
-                    message: balRes.success 
-                        ? `Connection successful (Vendor balance responded: ₦${Number(balRes.balance || 0).toLocaleString()})`
-                        : (balRes.message || 'Balance endpoint responded with failure')
-                };
-            } catch (err) {
-                testResult = {
-                    success: false,
-                    mode: 'balance',
-                    message: err.response?.data?.message || err.message || 'Balance request failed'
-                };
-            }
-        } else if (rawMeta.variationsUrl) {
-            try {
-                const varRes = await adapter.fetchVariations('test-ping');
-                testResult = {
-                    success: varRes.success,
-                    mode: 'variations',
-                    message: varRes.success 
-                        ? 'Connection successful (Service variations endpoint responded)'
-                        : (varRes.message || 'Variations endpoint returned non-success')
-                };
-            } catch (err) {
-                testResult = {
-                    success: false,
-                    mode: 'variations',
-                    message: err.response?.data?.message || err.message || 'Variations probe failed'
-                };
-            }
-        } else {
-            // Harmless reachability check on Base URL
-            try {
+        let failure;
+        try {
+            if (mode === 'ping') {
                 const axios = require('axios');
-                const pingRes = await axios.get(provider.baseUrl, { timeout: 5000, validateStatus: () => true });
-                testResult = {
-                    success: pingRes.status < 500,
-                    mode: 'ping',
-                    message: `Connection reachable (Base URL returned HTTP ${pingRes.status})`
-                };
-            } catch (err) {
-                testResult = {
-                    success: false,
-                    mode: 'ping',
-                    message: `Could not reach Base URL: ${err.message}`
-                };
+                const ping = await axios.get(provider.baseUrl, { timeout: 5000, validateStatus: () => true });
+                if (ping.status < 500) {
+                    return res.json({ success: true, mode, message: `Connection reachable (Base URL returned HTTP ${ping.status})` });
+                }
+                failure = connectionFailure(adapter, ping);
+            } else {
+                const result = mode === 'balance' ? await adapter.checkBalance() : await adapter.fetchVariations('test-ping');
+                if (result.success) {
+                    const message = mode === 'balance'
+                        ? `Connection successful (Vendor balance responded: ₦${Number(result.balance).toLocaleString()})`
+                        : 'Connection successful (Service variations endpoint responded)';
+                    return res.json({ success: true, mode, message });
+                }
+                failure = connectionFailure(adapter, { status: result.upstreamStatus, message: result.message });
             }
+        } catch (err) {
+            failure = connectionFailure(adapter, err.response);
         }
 
-        // Return strictly sanitized message without exposing credentials, tokens, or headers
-        res.json({
-            success: testResult.success,
-            mode: testResult.mode,
-            message: testResult.message
-        });
-    } catch (error) {
-        res.status(500).json({ success: false, message: `Connection test error: ${error.message}` });
+        const prefix = failure.upstreamStatus ? `Upstream HTTP ${failure.upstreamStatus}: ` : '';
+        res.json({ ...failure, mode, message: prefix + failure.message });
+    } catch {
+        res.status(500).json({ success: false, message: 'Could not initialise provider connection test' });
     }
 };
 

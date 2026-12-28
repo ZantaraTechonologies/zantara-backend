@@ -13,10 +13,13 @@ const FORBIDDEN_METADATA_KEY_PATTERNS = [
     /accesstoken/i
 ];
 
+const REQUEST_BODY_KEYS = new Set(['balanceBody', 'variationsBody', 'queryBody', 'verifyBody']);
+
 /**
  * Explicit allowlist of supported metadata keys for Universal Provider configuration.
  */
 const ALLOWED_METADATA_KEYS = new Set([
+    ...REQUEST_BODY_KEYS,
     // Generic endpoints
     'purchaseUrl',
     'queryUrl',
@@ -117,7 +120,7 @@ const SAFE_AUTH_TEMPLATE_REGEX = /^(?:(?:Bearer|Basic) )?\{\{(?:apiKey|secretKey
 const SAFE_DOT_PATH_REGEX = /^[a-zA-Z0-9_]+(\.[a-zA-Z0-9_]+)*$/;
 
 const isSafeAuthTemplate = value => typeof value === 'string'
-    && SAFE_AUTH_TEMPLATE_REGEX.test(value);
+    && (value === 'Token {{apiKey}}' || SAFE_AUTH_TEMPLATE_REGEX.test(value));
 
 /**
  * Checks whether a metadata key is forbidden from storing raw sensitive data directly.
@@ -125,6 +128,38 @@ const isSafeAuthTemplate = value => typeof value === 'string'
 function isForbiddenMetadataKey(key) {
     if (!key || typeof key !== 'string') return false;
     return FORBIDDEN_METADATA_KEY_PATTERNS.some(pattern => pattern.test(key));
+}
+
+// These values are visible to administrators. Allow only bounded, literal JSON
+// parameters, never credentials, template expansion or transport configuration.
+function validateRequestBody(key, body) {
+    if (!body || typeof body !== 'object' || Array.isArray(body)
+        || ![Object.prototype, null].includes(Object.getPrototypeOf(body))) {
+        throw new Error(`${key} must be a JSON object`);
+    }
+    const entries = Object.entries(body);
+    if (entries.length > 32) throw new Error(`${key} supports at most 32 fields`);
+    const clean = {};
+    for (const [name, value] of entries) {
+        const normalized = name.replace(/[-_]/g, '').toLowerCase();
+        if (!/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/.test(name) || Object.hasOwn(Object.prototype, name)
+            || isForbiddenMetadataKey(normalized)
+            || /^(?:prototype|headers?|key|pin|otp|auth|cookie|signature)$|authorization|credential|privatekey|publickey|accesskey|passphrase/i.test(normalized)) {
+            throw new Error(`${key} contains an unsafe or credential-related field`);
+        }
+        if (typeof value === 'string') {
+            if (value.length > 512 || /[\x00-\x1f\x7f{}]|\b(?:bearer|basic|token)\s+|enc:v1:|\bsk_(?:live|test)_/i.test(value)) {
+                throw new Error(`${key} requires short, non-secret literal values`);
+            }
+        } else if (typeof value !== 'boolean' && !Number.isFinite(value)) {
+            throw new Error(`${key} supports only strings, numbers and booleans`);
+        }
+        if (normalized === 'email' && (typeof value !== 'string' || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value))) {
+            throw new Error(`${key} requires a valid email address`);
+        }
+        clean[name] = value;
+    }
+    return clean;
 }
 
 /**
@@ -144,6 +179,11 @@ function validateMetadata(metadataObj) {
         }
 
         if (val === undefined || val === null || val === '') {
+            continue;
+        }
+
+        if (REQUEST_BODY_KEYS.has(key)) {
+            validated[key] = validateRequestBody(key, val);
             continue;
         }
 
@@ -297,6 +337,14 @@ function sanitizeMetadata(metadataObj) {
 
     for (const [key, val] of Object.entries(plain)) {
         if (!ALLOWED_METADATA_KEYS.has(key)) continue;
+        if (REQUEST_BODY_KEYS.has(key)) {
+            try {
+                cleaned[key] = validateRequestBody(key, val);
+            } catch {
+                // Discard the whole unsafe body, including on legacy records.
+            }
+            continue;
+        }
         if (key.endsWith('Url') && typeof val === 'string' && !val.startsWith('/')) {
             try {
                 const parsed = new URL(val);
@@ -376,6 +424,7 @@ module.exports = {
     serializeProvider,
     sanitizeMetadata,
     validateMetadata,
+    validateRequestBody,
     isForbiddenMetadataKey,
     ALLOWED_METADATA_KEYS,
     ALLOWED_HTTP_METHODS,

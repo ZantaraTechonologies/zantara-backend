@@ -125,10 +125,20 @@ async function runTests() {
     });
 
     test('7. Authentication templates require an exact approved grammar', () => {
-        for (const template of ['{{apiKey}}', 'Bearer {{apiKey}}', 'Basic {{secretKey}}']) {
+        for (const template of ['{{apiKey}}', 'Bearer {{apiKey}}', 'Basic {{secretKey}}', 'Token {{apiKey}}']) {
             assert.strictEqual(validateMetadata({ authHeaderValue: template }).authHeaderValue, template);
+            assert.strictEqual(sanitizeMetadata({ authHeaderValue: template }).authHeaderValue, template);
         }
         for (const unsafe of [
+            'Token raw-credential',
+            'Token {{secretKey}}',
+            'Token {{publicKey}}',
+            'token {{apiKey}}',
+            'Token  {{apiKey}}',
+            'Token {{apiKey}} ',
+            'Token {{apiKey}} literal-secret',
+            'Token {{apiKey}}\r\nX-Injected: true',
+            'Token {{apiKey}}{{secretKey}}',
             ' {{apiKey}}',
             '{{apiKey}} ',
             '{{apiKey}}\r',

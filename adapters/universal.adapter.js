@@ -2,6 +2,9 @@ const axios = require('axios');
 const BaseAdapter = require('./base.adapter');
 const { PROVIDER_OUTCOMES } = require('../utils/providerOutcome');
 const { normalizeFulfillment } = require('../utils/fulfillment');
+const { isSafeAuthTemplate, validateRequestBody } = require('../utils/providerSerializer');
+const { isEncrypted } = require('../utils/crypto');
+const { connectionFailure } = require('../utils/providerConnection');
 const { supportsProviderOperation } = require('./providerAdapterRegistry');
 
 /**
@@ -21,6 +24,15 @@ function getByDotPath(obj, path) {
     return curr;
 }
 
+function parseBalance(value) {
+    if (typeof value === 'number') return value;
+    if (typeof value !== 'string') return NaN;
+    const amount = value.trim();
+    // Only strip commas from correctly grouped amounts; never coerce blanks or booleans to zero.
+    if (!/^[+-]?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?$/.test(amount)) return NaN;
+    return Number(amount.replaceAll(',', ''));
+}
+
 /**
  * Universal Adapter
  * A "One-size-fits-most" adapter that uses database metadata for field mapping and endpoints.
@@ -28,6 +40,7 @@ function getByDotPath(obj, path) {
 class UniversalAdapter extends BaseAdapter {
     constructor(config) {
         super(config);
+        if (this.metadata instanceof Map) this.metadata = Object.fromEntries(this.metadata);
     }
 
     /** Replaces {{placeholder}} in string with value from context or instance properties */
@@ -42,8 +55,18 @@ class UniversalAdapter extends BaseAdapter {
 
     _buildHeaders() {
         const headers = { 'Content-Type': 'application/json' };
-        if (this.metadata.authHeaderName && this.metadata.authHeaderValue) {
-            headers[this.metadata.authHeaderName] = this._resolveTemplate(this.metadata.authHeaderValue, {});
+        const { authHeaderName, authHeaderValue } = this.metadata;
+        if (authHeaderName || authHeaderValue) {
+            if (!authHeaderName || !isSafeAuthTemplate(authHeaderValue)) {
+                throw new Error('Invalid provider authentication configuration');
+            }
+            headers[authHeaderName] = authHeaderValue.replace(/\{\{(\w+)\}\}/, (_, key) => {
+                const credential = this[key];
+                if (typeof credential !== 'string' || !credential.trim() || isEncrypted(credential)) {
+                    throw new Error('Provider credential unavailable');
+                }
+                return credential;
+            });
         }
         return headers;
     }
@@ -69,6 +92,13 @@ class UniversalAdapter extends BaseAdapter {
         // Otherwise, join with baseUrl
         const base = this.baseUrl.replace(/\/+$/, '');
         const relative = path.startsWith('/') ? path : `/${path}`;
+        // A balance endpoint may already include the base path (e.g. /api/v1/get/balances).
+        if (key === 'balanceUrl' && base) {
+            const { origin, pathname } = new URL(base);
+            if (pathname !== '/' && (relative === pathname || relative.startsWith(`${pathname}/`))) {
+                return `${origin}${relative}`;
+            }
+        }
         return `${base}${relative}`;
     }
 
@@ -85,6 +115,22 @@ class UniversalAdapter extends BaseAdapter {
     _resolveMethod(key, fallbackKey, defaultMethod = 'POST') {
         const method = (key && this.metadata[key]) || (fallbackKey && this.metadata[fallbackKey]) || defaultMethod;
         return String(method).toUpperCase();
+    }
+
+    _applyEndpointBody(options, key, payload) {
+        if (!['POST', 'PUT', 'PATCH'].includes(options.method)) {
+            // Only existing runtime parameters may go into the query string.
+            if (payload) options.params = payload;
+            return;
+        }
+        const configured = this.metadata[key];
+        if (configured != null) {
+            // Mapped transaction references and customer inputs always win.
+            options.data = { ...validateRequestBody(key, configured), ...payload };
+            options.headers.Accept ??= 'application/json';
+        } else if (payload) {
+            options.data = payload;
+        }
     }
 
     _operationValue(operation, key, fallback) {
@@ -173,15 +219,22 @@ class UniversalAdapter extends BaseAdapter {
                 headers: this._buildHeaders(),
                 timeout: 10000
             };
+            this._applyEndpointBody(options, 'balanceBody');
 
             const res = await axios(options);
             const data = res.data;
+            const rejected = [data?.status, data?.success].some(value =>
+                value === false || (typeof value === 'string' && /^(false|failed|failure|error)$/i.test(value.trim())));
+            if (res.status < 200 || res.status >= 300 || rejected) {
+                return connectionFailure(this, res, 'Balance request rejected by provider');
+            }
 
-            // Dot-path balance extraction
             const balancePath = this.metadata.balancePath || 'balance';
             const extractedBalance = getByDotPath(data, balancePath);
-            const balanceValue = extractedBalance !== undefined ? extractedBalance : data[balancePath];
-            const balance = Number(balanceValue) || 0;
+            const balance = parseBalance(extractedBalance !== undefined ? extractedBalance : data?.[balancePath]);
+            if (!Number.isFinite(balance)) {
+                return connectionFailure(this, res, 'Provider returned a missing or invalid balance');
+            }
             
             return {
                 success: true, 
@@ -189,7 +242,7 @@ class UniversalAdapter extends BaseAdapter {
                 raw: data
             };
         } catch (err) {
-            return { success: false, balance: 0, message: err.response?.data?.message || err.message };
+            return connectionFailure(this, err.response, 'Balance request failed');
         }
     }
 
@@ -215,12 +268,7 @@ class UniversalAdapter extends BaseAdapter {
 
             const reqKey = this.metadata.queryFieldMap?.request_id || this.metadata.fieldMap?.request_id || 'request_id';
             const payload = { [reqKey]: request_id };
-
-            if (['POST', 'PUT', 'PATCH'].includes(method)) {
-                options.data = payload;
-            } else {
-                options.params = payload;
-            }
+            this._applyEndpointBody(options, 'queryBody', payload);
 
             const res = await axios(options);
             return this.mapResponse(res.data, 'query');
@@ -249,6 +297,7 @@ class UniversalAdapter extends BaseAdapter {
                 headers: this._buildHeaders(),
                 timeout: 15000
             };
+            this._applyEndpointBody(options, 'variationsBody');
 
             const res = await axios(options);
             const data = res.data;
@@ -276,7 +325,7 @@ class UniversalAdapter extends BaseAdapter {
 
             return { success: true, variations, raw: data };
         } catch (err) {
-            return { success: false, message: err.response?.data?.message || err.message };
+            return connectionFailure(this, err.response, 'Variations request failed');
         }
     }
 
@@ -310,11 +359,7 @@ class UniversalAdapter extends BaseAdapter {
                 timeout: 15000
             };
 
-            if (['POST', 'PUT', 'PATCH'].includes(method)) {
-                options.data = payload;
-            } else {
-                options.params = payload;
-            }
+            this._applyEndpointBody(options, 'verifyBody', payload);
 
             const res = await axios(options);
             return this.mapResponse(res.data);
