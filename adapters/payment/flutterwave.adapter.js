@@ -4,10 +4,7 @@ const BasePaymentAdapter = require('./base-payment.adapter');
 class FlutterwaveAdapter extends BasePaymentAdapter {
     constructor(gatewayConfig = {}) {
         super(gatewayConfig);
-        this.baseUrl = (this.baseUrl || process.env.FLUTTERWAVE_BASE_URL || 'https://api.flutterwave.com/v3').replace(/\/$/, '');
-        this.secretKey = this.secretKey || process.env.FLUTTERWAVE_SECRET_KEY || '';
-        this.publicKey = this.publicKey || process.env.FLUTTERWAVE_PUBLIC_KEY || '';
-        this.webhookSecret = this.webhookSecret || process.env.FLUTTERWAVE_HASH || '';
+        this.baseUrl = this.baseUrl || 'https://api.flutterwave.com/v3';
     }
 
     async initializePayment({ user, amount, channel, channels, reference, callbackUrl, metadata = {} }) {

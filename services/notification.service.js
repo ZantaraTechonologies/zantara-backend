@@ -23,6 +23,8 @@ const SMS_STALE_AFTER_MS = 5 * 60 * 1000;
 const SMS_RECOVERY_BATCH_SIZE = 100;
 
 class NotificationService {
+    credentialSmsRetriesEnabled = false;
+
     /**
      * Send an Expo Push Notification to a device
      */
@@ -239,7 +241,7 @@ class NotificationService {
         }).catch(() => ({ modifiedCount: 0 }));
 
         if (completion.modifiedCount !== 1) return false;
-        if (failed && Number(delivery.attempts) < SMS_MAX_ATTEMPTS) {
+        if (failed && this.credentialSmsRetriesEnabled && Number(delivery.attempts) < SMS_MAX_ATTEMPTS) {
             const retry = setTimeout(() => {
                 this._dispatchCredentialSmsBatches(user, messages, activityType, eventKey, reference, brandName)
                     .catch(() => {});

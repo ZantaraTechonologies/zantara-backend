@@ -202,36 +202,61 @@ git clone https://github.com/your-org/zantara-backend.git
 cd zantara-backend
 ```
 
-Install dependencies:
+Use Node.js 22 (>=22.14.0, <23) and the committed lockfile:
 
 ```
-npm install
+npm ci
 ```
 
 ---
 
 # 7. Environment Configuration
 
-Create a `.env` file in the root directory.
+Use `.env.example` as a template. Inject secrets per environment or keep a private `.env` in the application working directory (service user only, mode `0600`). Never commit it. Replace all placeholders. The following examples show non-secret settings; both also need the shared configuration below.
 
-Example variables:
+**Staging behind Nginx, test payments:**
 
-```
+```dotenv
+NODE_ENV=staging
+HOST=127.0.0.1
 PORT=8000
-MONGO_URI=mongodb://localhost/zantara
-JWT_SECRET=<strong-random-secret>
-MAIL_USER=<smtp-username>
-MAIL_PASS=<smtp-password>
-EMAIL_OTP_SECRET=<strong-random-secret>
-CLIENT_BASE_URL=https://<web-host>
-CORS_ORIGIN=https://<web-host>
-ONBOARDING_ENFORCEMENT_MODE=off
+MONGO_DB_NAME=zantara_staging
+EXPECTED_DB_NAME=zantara_staging
+CLIENT_BASE_URL=https://staging.example.com
+CORS_ORIGIN=https://staging.example.com,https://admin-staging.example.com
+ONBOARDING_ENFORCEMENT_MODE=observe
 PAYMENT_GATEWAY_REQUIRE_LIVE=false
+PAYMENT_GATEWAY_ENVIRONMENT=test
+ENABLE_DIVIDEND_CRON=false
+ENABLE_TRANSACTION_RETRY_CRON=false
 ```
 
-Paystack runtime credentials are managed in the payment-gateway database records. See `.env.example` for the complete deployment contract and seed-tool placeholders.
+**Production behind Nginx, designated scheduler process after approval:**
 
-Never commit `.env` files to version control.
+```dotenv
+NODE_ENV=production
+HOST=127.0.0.1
+PORT=8000
+MONGO_DB_NAME=zantara_production
+EXPECTED_DB_NAME=zantara_production
+CLIENT_BASE_URL=https://app.example.com
+CORS_ORIGIN=https://app.example.com,https://admin.example.com
+ONBOARDING_ENFORCEMENT_MODE=observe
+PAYMENT_GATEWAY_REQUIRE_LIVE=true
+PAYMENT_GATEWAY_ENVIRONMENT=live
+ENABLE_DIVIDEND_CRON=true
+ENABLE_TRANSACTION_RETRY_CRON=true
+```
+
+**Configuration rules**
+
+- `NODE_ENV`: `development` (default), `test`, `staging` or `production`. `HOST` is optional: IPv4, unbracketed IPv6 or `localhost`. Omit it to retain Node's default all-interface binding on existing hosts. `PORT` is a decimal integer 1–65535 (default 7000). Do not leave either value blank.
+- `ENABLE_DIVIDEND_CRON` and `ENABLE_TRANSACTION_RETRY_CRON` independently accept `true` or `false`. Both must be explicitly set in staging and production; each defaults to false in development and tests. Neither job runs on module import.
+- Supply `MONGO_URI` for a transaction-capable Atlas cluster using a separate database user and target for each environment. Include the database in the URI path or set `MONGO_DB_NAME`; if both are present they must match. `EXPECTED_DB_NAME` is required and checked before and after connecting. A database named `test` cannot be used for live payments.
+- Set `PROVIDER_CREDENTIAL_ENCRYPTION_KEY` to the **existing permanent** 32-byte AES-256-GCM key (64 hex or 44 base64 characters) for that database. Back it up securely. Changing it breaks encrypted credentials, payment snapshots and fulfillment data. Supply independent `JWT_SECRET`, `EMAIL_OTP_SECRET`, `PHONE_OTP_SECRET`, `RESET_OTP_SECRET` and applicable mail, SMS, Cloudinary and VTU integration settings from `.env.example`.
+- Staging and production require an HTTPS `CLIENT_BASE_URL`, comma-separated exact HTTPS origins in `CORS_ORIGIN`, and `ONBOARDING_ENFORCEMENT_MODE` (`off`, `observe`, `new_users`). Keep the approved onboarding ceiling for the existing database and clients.
+- `PAYMENT_GATEWAY_REQUIRE_LIVE` is mandatory on deployments. Staging derives `test` from `false` and `live` from `true`. Production requires `true`. Optional `PAYMENT_GATEWAY_ENVIRONMENT` (`test` or `live`) must agree. Both deployments require an active database Paystack record, encrypted secrets and matching `pk_test_`/`sk_test_` or `pk_live_`/`sk_live_` keys before listening.
+- Configure Monnify and Flutterwave in the database, including webhook credentials and Monnify contract code. In test staging use `https://sandbox.monnify.com` with `MK_TEST_` credentials and Flutterwave v3 test keys (`FLWSECK_TEST-`, optional `FLWPUBK_TEST-`). Live Monnify uses `https://api.monnify.com`. Flutterwave uses `https://api.flutterwave.com/v3` in both modes. Review archived credentials too. Payment adapters do not fill missing fields from process secrets. Keep live credentials and production data out of staging; the payment switch does not sandbox VTU, mail or SMS.
 
 ---
 
@@ -633,19 +658,17 @@ Testing should cover:
 
 # 16. Deployment Notes
 
-Production deployment recommendations:
+### Ubuntu 24.04, Nginx and PM2
 
-- use HTTPS
-- secure webhook endpoints
-- configure database backups
-- rotate API keys regularly
-- monitor transaction failures
+- Use an unprivileged service user, a patched Node 22 release and `npm ci --omit=dev`. Run `npm audit --omit=dev` and the guarded suite before releases. Mongoose 9 uses the MongoDB 7 driver. Check Atlas version compatibility, allowlist only the VPS egress address, keep TLS enabled and verify backups.
+- Terminate HTTPS at Nginx. Proxy to `http://127.0.0.1:8000` with `Host $host`, `X-Forwarded-Proto $scheme` and **overwrite** `X-Forwarded-For` with `$remote_addr` for a single edge proxy. Express trusts one hop. Block public access to the Node port, preserve raw webhook bodies and signature headers, and keep secrets out of proxy logs.
+- Start `server.js` under PM2 with the correct working directory and environment. Prefer one fork initially; use separate ports for separate forks on the same host. Allow more than 35 seconds for graceful shutdown, refresh PM2's environment when changing flags, and verify the loopback listener and `/api` health response. Disable both jobs on additional API-only processes. Use one scheduler process per database to minimize duplicate scanning.
 
-Infrastructure may include:
+### Payouts and recovery
 
-- load balancer
-- queue system
-- background workers
+- At **00:00 Africa/Lagos** the dividend job checks the configured payout day. Both scheduled and superAdmin manual runs (`POST /api/investment/admin/payout/trigger`) use the previous Lagos calendar month, inclusive of its first midnight and exclusive of the next. Disabling the job leaves the authorized manual route available. A missed day requires manual review.
+- Each payout inserts a permanent `dividendPayouts` document with unique `_id` `YYYY-MM` in the same MongoDB transaction as the balance changes and ledger inserts. No backfill or custom index is required. Allow collection creation or pre-create this unsharded collection with the standard `_id` index. Retain markers in backups. Stop old payout writers before cutover; reconcile the last `details.month` label and profit boundaries if the previous host used another locale or timezone.
+- Recovery runs every five minutes for expired settlement leases, stale credential SMS and eligible virtual accounts. It never resubmits VTU purchases. The recovery switch also controls the short failed credential-SMS retry timer in that process. Check existing unique SMS `(userId, eventKey)` and financial indexes before enabling. Claims protect concurrent writes; an external provider may still process a request before a crash prevents local acknowledgment. Reconcile ambiguous results before manual intervention.
 
 ---
 

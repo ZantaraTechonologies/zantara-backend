@@ -212,6 +212,96 @@ test('staging derives its payment environment from require-live mode', t => {
   assert.equal(resolveCustomerFundingEnvironment(), 'test')
 })
 
+function testStaging (t) {
+  withEnvironmentValues(t, {
+    NODE_ENV: 'staging', PAYMENT_GATEWAY_REQUIRE_LIVE: 'false',
+    PAYMENT_GATEWAY_ENVIRONMENT: undefined,
+    PROVIDER_CREDENTIAL_ENCRYPTION_KEY: 'cd'.repeat(32),
+    MONNIFY_BASE_URL: 'https://api.monnify.com', MONNIFY_API_KEY: 'MK_LIVE_fixture',
+    MONNIFY_SECRET_KEY: 'legacy', MONNIFY_CONTRACT_CODE: 'legacy',
+    FLUTTERWAVE_SECRET_KEY: 'FLWSECK-live-fixture', FLUTTERWAVE_HASH: 'legacy',
+    FLUTTERWAVE_ENV: 'live'
+  })
+}
+
+test('test staging requires encrypted DB Paystack test credentials even when the label says test', async t => {
+  testStaging(t)
+  const { encryptSecret } = require('../utils/crypto')
+  const gateway = {
+    code: 'paystack', adapterType: 'paystack', environment: 'test', status: 'active',
+    publicKey: 'pk_test_fixture', secretKey: encryptSecret('sk_test_fixture')
+  }
+  t.mock.method(PaymentGateway, 'countDocuments', async () => 1)
+  t.mock.method(PaymentGateway, 'findOne', async () => gateway)
+  assert.equal(await paymentGatewayService.assertDatabaseManagedPaystackReady(), true)
+  gateway.environment = 'live'
+  await assert.rejects(paymentGatewayService.assertDatabaseManagedPaystackReady(), /test Paystack/)
+  const balance = await require('../utils/paystack').getPaystackBalance()
+  assert.equal(balance.success, false)
+  assert.match(balance.message, /payment environment/)
+  gateway.environment = 'test'
+  gateway.secretKey = encryptSecret('sk_live_fixture')
+  await assert.rejects(paymentGatewayService.assertDatabaseManagedPaystackReady(), /test Paystack/)
+  gateway.secretKey = 'sk_test_fixture'
+  await assert.rejects(paymentGatewayService.assertDatabaseManagedPaystackReady(), /encrypted at rest/)
+})
+
+test('test staging never fills gateway snapshots from legacy environment secrets', async t => {
+  testStaging(t)
+  t.mock.method(PaymentGateway, 'countDocuments', async () => 0)
+  assert.equal(await paymentGatewayService.getGateway('flutterwave'), null)
+  await assert.rejects(require('../utils/monnify').getReservedAccount('offline'), /database-managed/)
+  await assert.rejects(require('../utils/flutterwave').initializePayment('user@example.test', 100), /database-managed/)
+  const monnify = paymentGatewayService.getAdapterInstance({
+    code: 'monnify', environment: 'test', baseUrl: 'https://sandbox.monnify.com',
+    publicKey: 'MK_TEST_fixture', secretKey: 'sandbox'
+  })
+  assert.equal(monnify.contractCode, '')
+  assert.equal(monnify.baseUrl, 'https://sandbox.monnify.com')
+  const flutterwave = paymentGatewayService.getAdapterInstance({
+    code: 'flutterwave', environment: 'test', secretKey: 'FLWSECK_TEST-fixture'
+  })
+  assert.equal(flutterwave.webhookSecret, '')
+  assert.equal(flutterwave.secretKey, 'FLWSECK_TEST-fixture')
+})
+
+test('test staging blocks live or incomplete recovery snapshots before provider verification', async t => {
+  testStaging(t)
+  const mismatch = { code: 'PAYMENT_GATEWAY_RUNTIME_ENVIRONMENT_MISMATCH' }
+  let snapshot
+  t.mock.method(TransactionStatus, 'findOne', async () => ({
+    refId: 'offline', type: 'funding', status: 'pending', provider: snapshot.code,
+    gatewayConfigSnapshot: snapshot
+  }))
+  const http = require('axios')
+  const get = t.mock.method(http, 'get', async () => assert.fail('unexpected verification'))
+  const post = t.mock.method(http, 'post', async () => assert.fail('unexpected authentication'))
+  for (snapshot of [
+    { code: 'monnify', environment: 'live' },
+    { code: 'monnify', environment: 'test', publicKey: 'MK_TEST_fixture', secretKey: 'fixture', baseUrl: 'https://api.monnify.com' },
+    { code: 'monnify', environment: 'test', baseUrl: 'https://sandbox.monnify.com' },
+    { code: 'flutterwave', environment: 'live' },
+    { code: 'flutterwave', environment: 'test', secretKey: 'FLWSECK-live-fixture' },
+    { code: 'flutterwave', environment: 'test' }
+  ]) {
+    await assert.rejects(paymentGatewayService.verifyFunding('offline'), mismatch)
+  }
+  assert.equal(get.mock.callCount() + post.mock.callCount(), 0)
+})
+
+test('test staging scopes both settlement discovery and atomic lease acquisition', async t => {
+  testStaging(t)
+  const scan = t.mock.method(TransactionStatus, 'find', async () => [{ refId: 'expired', type: 'funding' }])
+  const claim = t.mock.method(TransactionStatus, 'updateOne', async () => ({ modifiedCount: 0 }))
+  t.mock.method(TransactionStatus, 'findOne', async () => ({ status: 'processing' }))
+  assert.equal((await paymentGatewayService.recoverStrandedSettlements()).settled, 0)
+  for (const op of [scan, claim]) {
+    const filter = op.mock.calls[0].arguments[0]
+    assert.equal(filter['gatewayConfigSnapshot.environment'], 'test')
+    assert.equal(filter.type.$in.includes('purchase'), false)
+  }
+})
+
 test('a connected database named test resolves the development fence to test', t => {
   withEnvironmentValues(t, {
     NODE_ENV: 'development',

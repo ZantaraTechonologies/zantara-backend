@@ -1,4 +1,5 @@
 const axios = require('axios');
+const { resolveCustomerFundingEnvironment } = require('./paymentGatewayEligibility');
 require('dotenv').config();
 
 const FLUTTERWAVE_BASE_URL = (process.env.FLUTTERWAVE_BASE_URL || 'https://api.flutterwave.com/v3').replace(/\/$/, '');
@@ -6,6 +7,9 @@ const SECRET_KEY = process.env.FLUTTERWAVE_SECRET_KEY;
 const CLIENT_BASE_URL = (process.env.CLIENT_BASE_URL || 'http://localhost:5173').replace(/\/$/, '');
 
 async function initializePayment(email, amount, metadata = {}, reference) {
+    if (resolveCustomerFundingEnvironment()) {
+        throw new Error('Configured payments require the database-managed Flutterwave adapter');
+    }
     if (!email) throw new Error('Flutterwave init: email is required');
     if (!amount || amount < 1) throw new Error('Flutterwave init: invalid amount');
 

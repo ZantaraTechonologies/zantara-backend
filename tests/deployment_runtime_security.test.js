@@ -7,6 +7,46 @@ const securityHeaders = require('../middlewares/securityHeaders');
 const publicRoutes = require('../routes');
 const { validateRuntimeConfiguration } = require('../config/runtime');
 
+test('binding defaults preserve hosting behavior and reject invalid ports and addresses', () => {
+    const defaults = validateRuntimeConfiguration({});
+    assert.equal(defaults.host, undefined);
+    assert.equal(defaults.port, 7000);
+    for (const HOST of ['127.0.0.1', 'localhost', '::1', '0.0.0.0', '::']) {
+        const config = validateRuntimeConfiguration({ HOST, PORT: '65535' });
+        assert.equal(config.host, HOST);
+        assert.equal(config.port, 65535);
+    }
+    for (const HOST of ['', ' ', '127.0.0.1:8000', 'https://example.org', '256.1.1.1', '/tmp/socket']) {
+        assert.throws(() => validateRuntimeConfiguration({ HOST }), /HOST/);
+    }
+    for (const PORT of ['', ' ', '0', '-1', '65536', '1.5', '8e3', '8000abc']) {
+        assert.throws(() => validateRuntimeConfiguration({ PORT }), /PORT/);
+    }
+});
+
+test('scheduler choices default off locally and are independently required on deployments', () => {
+    for (const NODE_ENV of ['development', 'test', 'staging', 'production']) {
+        const local = ['development', 'test'].includes(NODE_ENV);
+        const env = {
+            NODE_ENV, CLIENT_BASE_URL: 'https://app.example', CORS_ORIGIN: 'https://app.example',
+            PAYMENT_GATEWAY_REQUIRE_LIVE: String(NODE_ENV === 'production'),
+            ENABLE_DIVIDEND_CRON: 'false', ENABLE_TRANSACTION_RETRY_CRON: 'false'
+        };
+        for (const name of ['ENABLE_DIVIDEND_CRON', 'ENABLE_TRANSACTION_RETRY_CRON']) {
+            const missing = { ...env };
+            delete missing[name];
+            if (local) {
+                const config = validateRuntimeConfiguration(missing);
+                assert.equal(config.enableDividendCron, false);
+                assert.equal(config.enableTransactionRetryCron, false);
+            } else assert.throws(() => validateRuntimeConfiguration(missing), new RegExp(name));
+            for (const value of ['', '1', 'yes', 'off']) {
+                assert.throws(() => validateRuntimeConfiguration({ ...env, [name]: value }), new RegExp(name));
+            }
+        }
+    }
+});
+
 async function withServer(run) {
     const app = express();
     app.use(securityHeaders);
@@ -58,6 +98,8 @@ test('staging requires explicit HTTPS client, CORS, and payment-mode configurati
         NODE_ENV: 'staging',
         CLIENT_BASE_URL: 'https://testing.example',
         CORS_ORIGIN: 'https://testing.example, https://admin-testing.example',
+        ENABLE_DIVIDEND_CRON: 'false',
+        ENABLE_TRANSACTION_RETRY_CRON: 'false',
         PAYMENT_GATEWAY_REQUIRE_LIVE: 'false'
     });
     assert.strictEqual(config.nodeEnv, 'staging');
@@ -84,6 +126,8 @@ test('staging requires explicit HTTPS client, CORS, and payment-mode configurati
 test('production fails closed unless live gateway enforcement is enabled', () => {
     const base = {
         NODE_ENV: 'production',
+        ENABLE_DIVIDEND_CRON: 'true',
+        ENABLE_TRANSACTION_RETRY_CRON: 'true',
         CLIENT_BASE_URL: 'https://app.example',
         CORS_ORIGIN: 'https://app.example'
     };

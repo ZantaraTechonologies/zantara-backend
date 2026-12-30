@@ -1,4 +1,5 @@
 const axios = require('axios');
+const { resolveCustomerFundingEnvironment } = require('./paymentGatewayEligibility');
 require('dotenv').config();
 
 const MONNIFY_BASE_URL = (process.env.MONNIFY_BASE_URL || 'https://sandbox.monnify.com').replace(/\/$/, '');
@@ -11,6 +12,9 @@ let cachedToken = null;
 let tokenExpiry = null;
 
 async function getAccessToken() {
+    if (resolveCustomerFundingEnvironment()) {
+        throw new Error('Configured payments require the database-managed Monnify adapter');
+    }
     if (cachedToken && tokenExpiry && new Date() < tokenExpiry) {
         return cachedToken;
     }

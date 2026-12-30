@@ -391,7 +391,7 @@ async function main() {
             }
         });
 
-        await test('stale recovery reconstructs encrypted fulfillment without financial/provider effects', async () => {
+        await test('concurrent stale recovery reconstructs encrypted fulfillment once without financial/provider effects', async () => {
             store.clear();
             const reference = 'REF-RECOVERY';
             const eventKey = `purchase_success:${reference}`;
@@ -446,11 +446,12 @@ async function main() {
             purchaseService.processPurchase = async () => { providerPurchases++; };
             notificationService.sendSMS = async (_phone, message) => { sent.push(message); return { success: true }; };
 
-            const recovered = await notificationService._recoverStaleCredentialSmsDelivery(
-                { ...stale },
-                new Date(Date.now() - 5 * 60 * 1000)
-            );
-            assert.strictEqual(recovered, true);
+            const recovered = await Promise.all([1, 2].map(() =>
+                notificationService._recoverStaleCredentialSmsDelivery(
+                    { ...stale }, new Date(Date.now() - 5 * 60 * 1000)
+                )
+            ));
+            assert.deepStrictEqual(recovered.sort(), [false, true]);
             assert.strictEqual(providerPurchases, 0);
             assert.strictEqual(transactionFilter.status, 'success');
             assert.strictEqual(String(transactionFilter.userId), String(userId));

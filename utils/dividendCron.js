@@ -1,5 +1,7 @@
 const cron = require('node-cron');
 const mongoose = require('mongoose');
+const { DateTime } = require('luxon');
+const BUSINESS_ZONE = 'Africa/Lagos';
 const User = require('../models/User');
 const Transaction = require('../models/Transaction');
 const notificationService = require('../services/notification.service');
@@ -45,7 +47,7 @@ const allocateDividendPool = (shareholders, poolKobo) => {
  * The core dividend distribution logic.
  * Can be called by the cron OR triggered manually by a superAdmin.
  */
-const runDividendPayout = async () => {
+const runDividendPayout = async (at = new Date()) => {
     console.log('[DividendCron] Starting monthly dividend distribution...');
 
     const settings = await getInvestmentSettings();
@@ -56,20 +58,27 @@ const runDividendPayout = async () => {
     }
 
     // 1. Get last month's date range (Production Rule: March in April, April in May)
-    const now = new Date();
-    const monthStart = new Date(now.getFullYear(), now.getMonth() - 1, 1); // first day last month
-    const monthEnd = new Date(now.getFullYear(), now.getMonth(), 1);       // first day this month
-    const month = monthStart.toLocaleString('default', { month: 'long', year: 'numeric' });
+    const current = DateTime.fromJSDate(at, { zone: BUSINESS_ZONE, locale: 'en' }).startOf('month');
+    if (!current.isValid) throw new Error('Invalid dividend accounting date');
+    const previous = current.minus({ months: 1 });
+    const period = previous.toFormat('yyyy-MM');
+    const monthStart = previous.toJSDate();
+    const monthEnd = current.toJSDate();
+    const month = previous.toFormat('MMMM yyyy');
+    const finalized = { success: false, reason: `Payout for ${month} is already finalized` };
 
-    // 2. DUPLICATE SHIELD: Check if we already paid for this specific month
+    // Retain the historical check for payouts predating the transactional marker.
+    const legacyMonth = monthStart.toLocaleString('default', {
+        timeZone: BUSINESS_ZONE, month: 'long', year: 'numeric'
+    });
     const existingPayout = await Transaction.findOne({
         type: 'dividend_credit',
-        'details.month': month
+        'details.month': { $in: [month, legacyMonth] }
     });
 
     if (existingPayout) {
         console.log(`[DividendCron] Skipped: Payout for ${month} has already been finalized.`);
-        return { success: false, reason: `Payout for ${month} is already finalized` };
+        return finalized;
     }
 
     // 3. Sum last month's net profit
@@ -87,7 +96,7 @@ const runDividendPayout = async () => {
     const totalNetProfit = profitResult[0]?.totalNetProfit || 0;
 
     if (totalNetProfit <= 0) {
-        console.log(`[DividendCron] Skipped: Net profit for ${monthStart.toLocaleString('default', { month: 'long' })} was ₦0 or negative.`);
+        console.log(`[DividendCron] Skipped: Net profit for ${month} was ₦0 or negative.`);
         return { success: false, reason: `Zero profit detected for ${month}` };
     }
 
@@ -124,9 +133,7 @@ const runDividendPayout = async () => {
 
     // 5. Distribute proportionally to each shareholder
     const session = await mongoose.startSession();
-    session.startTransaction();
     try {
-        const month = monthStart.toLocaleString('default', { month: 'long', year: 'numeric' });
         const txDocs = [];
         const updateOps = [];
 
@@ -164,9 +171,22 @@ const runDividendPayout = async () => {
             });
         }
 
-        // Bulk write all updates atomically
-        if (updateOps.length > 0) await User.bulkWrite(updateOps, { session });
-        if (txDocs.length > 0) await Transaction.insertMany(txDocs, { session });
+        // The built-in unique _id serializes manual and scheduled payouts, even
+        // when the two callers observed different shareholder lists. A rollback
+        // releases the period; a committed marker never expires.
+        session.startTransaction({ writeConcern: { w: 'majority' } });
+        try {
+            await mongoose.connection.collection('dividendPayouts').insertOne(
+                { _id: period, monthStart, monthEnd, createdAt: new Date() }, { session }
+            );
+        } catch (error) {
+            if (error.code !== 11000) throw error;
+            await session.abortTransaction();
+            return finalized;
+        }
+        const result = await User.bulkWrite(updateOps, { session });
+        if (result.matchedCount !== updateOps.length) throw new Error('Shareholder missing during payout');
+        await Transaction.insertMany(txDocs, { session });
 
         await session.commitTransaction();
 
@@ -185,11 +205,11 @@ const runDividendPayout = async () => {
 
         return { success: true, month, totalPaid, shareholders: txDocs.length };
     } catch (err) {
-        await session.abortTransaction();
+        if (session.inTransaction()) await session.abortTransaction();
         console.error('[DividendCron] ❌ FAILED:', err.message);
         return { success: false, reason: err.message };
     } finally {
-        session.endSession();
+        await session.endSession();
     }
 };
 
@@ -199,21 +219,23 @@ const runDividendPayout = async () => {
  */
 const startDividendCron = () => {
     // Run at midnight every day — check inside if it's the right day
-    cron.schedule('0 0 * * *', async () => {
+    const job = cron.schedule('0 0 * * *', async ({ date } = {}) => {
         try {
+            const at = date || new Date();
             const settings = await getInvestmentSettings();
-            const today = new Date().getDate();
+            const today = DateTime.fromJSDate(at, { zone: BUSINESS_ZONE }).day;
 
             if (today === Number(settings.dividendPayoutDay)) {
                 console.log(`[DividendCron] Today is payout day (${today}). Running distribution...`);
-                await runDividendPayout();
+                await runDividendPayout(at);
             }
         } catch (err) {
             console.error('[DividendCron] Scheduler error:', err.message);
         }
-    });
+    }, { timezone: BUSINESS_ZONE, noOverlap: true });
 
     console.log('[DividendCron] Monthly dividend scheduler registered ✅');
+    return job;
 };
 
 module.exports = { startDividendCron, runDividendPayout, allocateDividendPool };

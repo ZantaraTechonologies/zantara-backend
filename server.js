@@ -29,7 +29,7 @@ const runtimeConfiguration = validateRuntimeConfiguration()
 
 const app = express()
 
-app.set('trust proxy', 1) // you're on Render
+app.set('trust proxy', 1) // One trusted reverse proxy (Nginx or hosting platform)
 
 // Middlewares that don't touch the request body payload
 const cookieParser = require('cookie-parser')
@@ -185,7 +185,7 @@ app.get('/', (req, res) => {
 })
 
 // Boot
-const PORT = process.env.PORT || 7000
+const { host, port } = runtimeConfiguration
 const MONGOURI = process.env.MONGO_URI
 let server = null
 
@@ -227,12 +227,25 @@ mongoose
       await require('./services/paymentGateway.service').assertDatabaseManagedPaystackReady()
     }
 
-    server = app.listen(PORT, () => console.log(`API is Live on port ${PORT}`))
-    // Start the monthly dividend cron job
-    const { startDividendCron } = require('./utils/dividendCron')
-    startDividendCron()
-    // Start the periodic settlement/transaction recovery cron (idempotent, exactly-once)
-    require('./cron/transactionRetryCron')
+    if (gracefulShutdown.isShuttingDown()) return
+    server = app.listen({ port, host }, err => {
+      if (gracefulShutdown.isShuttingDown()) return
+      if (err) {
+        console.error('HTTP listen failed:', err.code)
+        process.exit(1)
+        return
+      }
+      console.log(`API is Live on port ${port}`)
+      if (runtimeConfiguration.enableDividendCron) {
+        require('./utils/dividendCron').startDividendCron()
+      }
+      // Short credential-SMS retry timers are also background recovery.
+      const notifications = require('./services/notification.service')
+      notifications.credentialSmsRetriesEnabled = runtimeConfiguration.enableTransactionRetryCron
+      if (runtimeConfiguration.enableTransactionRetryCron) {
+        require('./cron/transactionRetryCron').startTransactionRetryCron()
+      }
+    })
   })
   .catch(err => {
     if (gracefulShutdown.isShuttingDown()) return

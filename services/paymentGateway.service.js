@@ -28,6 +28,7 @@ const {
 } = require('../utils/crypto')
 const {
   MONNIFY_BASE_URLS,
+  assertGatewayCredentials,
   plainMetadata,
   configurationVersion,
   isCanonicalMonnify,
@@ -149,7 +150,14 @@ class PaymentGatewayService {
   _selectWebhookGateway (gateway, headers, rawBody) {
     const matches = []
     for (const candidate of this._webhookGatewayCandidates(gateway)) {
-      const adapter = this.getAdapterInstance(candidate)
+      let adapter
+      try {
+        adapter = this.getAdapterInstance(candidate)
+      } catch (error) {
+        // A rotated, incompatible snapshot must not disable valid webhooks.
+        if (error.code === 'PAYMENT_GATEWAY_RUNTIME_ENVIRONMENT_MISMATCH') continue
+        throw error
+      }
       if (adapter.verifyWebhookSignature(headers, rawBody))
         matches.push({ gateway: candidate, adapter })
     }
@@ -179,8 +187,8 @@ class PaymentGatewayService {
 
   _getLegacyGatewayFallback (code) {
     const normalizedCode = String(code || '').toLowerCase()
-    // Paystack is DB-only. Other legacy adapters remain unchanged in Phase 5A.
-    if (normalizedCode === 'paystack') return null
+    // Only unconfigured local environments may use legacy Flutterwave.
+    if (normalizedCode === 'paystack' || resolveCustomerFundingEnvironment()) return null
     if (
       normalizedCode === 'flutterwave' &&
       process.env.FLUTTERWAVE_SECRET_KEY
@@ -351,6 +359,11 @@ class PaymentGatewayService {
         'Production requires Paystack live public and secret keys'
       )
     }
+    if (!requireLive && (gateway.environment !== 'test' ||
+        !gateway.publicKey.startsWith('pk_test_') || !gateway.secretKey.startsWith('sk_test_'))) {
+      throw new Error('Test payments require a test Paystack gateway and test public and secret keys')
+    }
+    assertGatewayCredentials(gateway)
     return true
   }
 
@@ -383,6 +396,7 @@ class PaymentGatewayService {
       err.code = 'PAYMENT_GATEWAY_ADAPTER_UNSUPPORTED'
       throw err
     }
+    assertGatewayCredentials(gateway, { allowSandbox: true })
     return new AdapterClass(gateway)
   }
 
@@ -547,6 +561,7 @@ class PaymentGatewayService {
       throw err
     }
 
+    assertGatewayCredentials(gateway, { allowSandbox: administrativeSandboxTest })
     const requested = channel
       ? [channel]
       : Array.isArray(requestedChannels)
@@ -822,8 +837,9 @@ class PaymentGatewayService {
   }
 
   _assertSettlementEnvironment (transactionStatus) {
-    if (!transactionStatus || transactionStatus.type === 'gateway_test') return
+    if (!transactionStatus) return
     const runtimeEnvironment = resolveCustomerFundingEnvironment()
+    if (transactionStatus.type === 'gateway_test' && runtimeEnvironment !== 'test') return
     const snapshotEnvironment = String(
       transactionStatus.gatewayConfigSnapshot?.environment || ''
     ).trim().toLowerCase()
@@ -1705,6 +1721,7 @@ class PaymentGatewayService {
     const claimed = await TransactionStatus.updateOne(
       {
         refId,
+        ...(automatedRecovery ? this._automaticSettlementFilter() : {}),
         status: { $in: ['processing', 'settlement_pending'] },
         $or: [
           { settlementLeaseExpiresAt: { $lte: claim.claimedAt } },
@@ -1741,11 +1758,24 @@ class PaymentGatewayService {
     })
   }
 
+  _automaticSettlementFilter () {
+    const runtime = resolveCustomerFundingEnvironment()
+    const filter = { type: { $in: [...AUTOMATIC_SETTLEMENT_TYPES] } }
+    if (runtime === 'test') filter['gatewayConfigSnapshot.environment'] = 'test'
+    if (runtime === 'live') {
+      filter.$and = [{ $or: [
+        { 'gatewayConfigSnapshot.environment': 'live' },
+        { type: 'gateway_test', 'gatewayConfigSnapshot.environment': 'test' }
+      ] }]
+    }
+    return filter
+  }
+
   async recoverStrandedSettlements ({ dryRun = false } = {}) {
     const now = new Date()
     const stranded = await TransactionStatus.find({
       status: { $in: ['processing', 'settlement_pending'] },
-      type: { $in: ['funding', 'investment_buy', 'gateway_test'] },
+      ...this._automaticSettlementFilter(),
       settlementLeaseExpiresAt: { $lte: now }
     })
     if (stranded.length === 0) return { scanned: 0, settled: 0, skipped: 0 }
@@ -3316,6 +3346,7 @@ class PaymentGatewayService {
         // Secondary server-side verification before wallet credit (never trust webhook alone)
         let serverVerify
         try {
+          this._assertSettlementEnvironment(transaction)
           const verificationGateway = transaction.gatewayConfigSnapshot
             ? this._hydrateGatewayCredentials(transaction.gatewayConfigSnapshot)
             : gateway

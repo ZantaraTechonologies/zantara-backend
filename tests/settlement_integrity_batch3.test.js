@@ -557,6 +557,25 @@ async function main() {
             assert.equal(financialEffects(), 0);
         });
 
+        await test('two recovery workers scanning an expired settlement commit a single credit', async () => {
+            reset();
+            validRecord('R11-RACE', {
+                settlementClaimToken: 'expired',
+                settlementLeaseExpiresAt: new Date(Date.now() - 60000)
+            });
+            const results = await Promise.all([
+                paymentGatewayService.recoverStrandedSettlements(),
+                paymentGatewayService.recoverStrandedSettlements()
+            ]);
+            assert.deepEqual(results.map(result => result.scanned), [1, 1]);
+            assert.equal(results[0].settled + results[1].settled, 1);
+            assert.equal(committedRecord('R11-RACE').status, 'success');
+            assert.equal(wallets.get('user-owner').balance, 6000);
+            assert.equal(ledger.length, 1);
+            assert.equal(audits.length, 1);
+            assert.equal((await paymentGatewayService.recoverStrandedSettlements()).scanned, 0);
+        });
+
         await test('R12 transaction rollback leaves neither success nor wallet/share value', async () => {
             reset();
             validRecord('R12-ROLLBACK');

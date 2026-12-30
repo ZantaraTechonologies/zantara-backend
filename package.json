@@ -27,7 +27,7 @@
     "jsonwebtoken": "^9.0.2",
     "luxon": "^3.6.1",
     "marked": "^18.0.12",
-    "mongoose": "^8.14.3",
+    "mongoose": "^9.14.2",
     "morgan": "^1.10.0",
     "multer": "^2.4.0",
     "multer-storage-cloudinary": "^2.2.1",

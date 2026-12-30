@@ -3,7 +3,7 @@ const paymentGatewayService = require('../services/paymentGateway.service')
 const notificationService = require('../services/notification.service')
 const virtualAccountService = require('../services/virtualAccount.service')
 
-cron.schedule('*/5 * * * *', async () => {
+async function runRecoverySweep () {
     // VTU purchases are never resubmitted automatically. Ambiguous fulfillment
     // remains pending until an idempotent provider requery resolves it.
 
@@ -43,4 +43,10 @@ cron.schedule('*/5 * * * *', async () => {
     }
 
     console.log('Retry task completed')
-}, { noOverlap: true })
+}
+
+function startTransactionRetryCron () {
+    return cron.schedule('*/5 * * * *', runRecoverySweep, { noOverlap: true })
+}
+
+module.exports = { startTransactionRetryCron }

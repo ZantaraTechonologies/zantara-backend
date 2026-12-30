@@ -186,11 +186,10 @@ const serviceIdentitySchema = new mongoose.Schema({
     }
 }, { timestamps: true });
 
-serviceIdentitySchema.pre('validate', function(next) {
+serviceIdentitySchema.pre('validate', function() {
     if (!this.slug && this.name) {
         this.slug = this.name.toLowerCase().replace(/[^a-z0-9]+/g, '');
     }
-    next();
 });
 
 module.exports = mongoose.model('ServiceIdentity', serviceIdentitySchema);

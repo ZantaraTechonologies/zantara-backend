@@ -217,6 +217,27 @@ test('Request Bank Account scopes provisioning and consent to one selected provi
     assert.equal(result.providers.paystack.status, 'consent_required');
 });
 
+test('two recovery repositories cannot both take a due provisioning attempt', async () => {
+    const now = new Date();
+    let nextRecoveryAt = now;
+    const User = {
+        async updateOne(filter, update) {
+            const due = filter.virtualAccounts.$elemMatch;
+            assert.equal(due.provisioningKey, 'monnify:gateway');
+            const cutoff = due.$and.flatMap(condition => condition.$or)
+                .find(condition => condition.provisioningNextRecoveryAt?.$lte).provisioningNextRecoveryAt.$lte;
+            if (nextRecoveryAt > cutoff) return { modifiedCount: 0 };
+            nextRecoveryAt = update.$set['virtualAccounts.$.provisioningNextRecoveryAt'];
+            return { modifiedCount: 1 };
+        }
+    };
+    const claim = () => new MongoVirtualAccountRepository(User).claimRecoveryAttempt({
+        userId: 'user-1', provisioningKey: 'monnify:gateway', now, attempt: 1
+    });
+    assert.deepEqual((await Promise.all([claim(), claim()])).sort(), [false, true]);
+    assert.ok(nextRecoveryAt > now);
+});
+
 test('recovery claims persisted work once and a fresh service can resume it after restart', async () => {
     const candidate = {
         userId: 'user-1',

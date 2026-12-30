@@ -12,11 +12,10 @@ function normalizeTransactionCurrency(body = {}) {
 class MonnifyAdapter extends BasePaymentAdapter {
     constructor(gatewayConfig = {}) {
         super(gatewayConfig);
-        this.baseUrl = (this.baseUrl || process.env.MONNIFY_BASE_URL || 'https://sandbox.monnify.com').replace(/\/$/, '');
-        this.apiKey = this.publicKey || process.env.MONNIFY_API_KEY || '';
-        this.secretKey = this.secretKey || process.env.MONNIFY_SECRET_KEY || '';
+        this.baseUrl = this.baseUrl || 'https://sandbox.monnify.com';
+        this.apiKey = this.publicKey;
         this.webhookSecret = this.webhookSecret || this.secretKey;
-        this.contractCode = this.metadata?.contractCode || process.env.MONNIFY_CONTRACT_CODE || '';
+        this.contractCode = this.metadata?.contractCode || '';
         this.cachedToken = null;
         this.tokenExpiry = null;
         this.requiresVerifiedBankIdentity = true;

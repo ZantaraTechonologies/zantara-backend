@@ -440,6 +440,15 @@ class MongoVirtualAccountRepository {
         const claimable = await this.User.findOneAndUpdate(
             {
                 _id: userId,
+                // An incomplete multi-bank group may contain several active
+                // rows with the same key. Only one may become pending at once.
+                ...(recoverIncompleteExpectedCount ? {
+                    $nor: [{ virtualAccounts: { $elemMatch: {
+                        provisioningKey,
+                        provisioningStatus: 'pending',
+                        provisioningExpiresAt: { $gt: now }
+                    } } }]
+                } : {}),
                 virtualAccounts: {
                     $elemMatch: {
                         provisioningKey,
@@ -723,7 +732,7 @@ class MongoVirtualAccountRepository {
                 virtualAccounts: { $elemMatch: claimMatch }
             },
             [{ $set: set }],
-            { new: true }
+            { returnDocument: 'after', updatePipeline: true }
         );
         if (!completed) {
             const error = new Error('Virtual-account provisioning claim was lost before completion');

@@ -1,5 +1,6 @@
 // utils/paystack.js
 const axios = require('axios');
+const { assertGatewayCredentials } = require('./paymentGatewayEligibility');
 require('dotenv').config();
 
 const CLIENT_BASE_URL =
@@ -14,6 +15,7 @@ async function getPaystackConfig() {
         error.code = 'PAYSTACK_CONFIGURATION_UNAVAILABLE';
         throw error;
     }
+    assertGatewayCredentials(gateway);
     return {
         baseUrl: (gateway.baseUrl || 'https://api.paystack.co').replace(/\/$/, ''),
         secretKey: gateway.secretKey

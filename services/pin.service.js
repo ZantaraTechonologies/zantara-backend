@@ -150,7 +150,8 @@ class PinService {
                         }
                     }],
                     {
-                        new: true,
+                        returnDocument: 'after',
+                        updatePipeline: true,
                         select: '+transactionPinFailedAttempts +transactionPinLockedUntil'
                     }
                 );

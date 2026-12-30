@@ -1,7 +1,19 @@
 'use strict';
 
+const { isIP } = require('node:net');
+
 const KNOWN_ENVIRONMENTS = new Set(['development', 'test', 'staging', 'production']);
 const DEPLOYMENT_ENVIRONMENTS = new Set(['staging', 'production']);
+
+function schedulerFlag(env, name, deployment) {
+    if (env[name] === undefined) {
+        if (deployment) throw new Error(`${name} must be explicitly set in staging and production`);
+        return false;
+    }
+    const value = String(env[name]).trim().toLowerCase();
+    if (!['true', 'false'].includes(value)) throw new Error(`${name} must be true or false`);
+    return value === 'true';
+}
 
 function parseOrigin(value, label, { requireHttps = false } = {}) {
     let parsed;
@@ -69,9 +81,23 @@ function validateRuntimeConfiguration(env = process.env) {
         : [];
 
     if (corsOrigins.includes('*')) throw new Error('CORS_ORIGIN must not contain a wildcard');
+    if (deployment && !corsOrigins.length) throw new Error('CORS_ORIGIN must include an HTTPS origin');
+
+    const host = env.HOST === undefined ? undefined : String(env.HOST).trim();
+    if (host !== undefined && host !== 'localhost' && !isIP(host)) {
+        throw new Error('HOST must be an IPv4 or IPv6 address or localhost');
+    }
+    const port = env.PORT === undefined ? '7000' : String(env.PORT).trim();
+    if (!/^\d{1,5}$/.test(port) || Number(port) < 1 || Number(port) > 65535) {
+        throw new Error('PORT must be an integer from 1 to 65535');
+    }
 
     return {
         nodeEnv,
+        host,
+        port: Number(port),
+        enableDividendCron: schedulerFlag(env, 'ENABLE_DIVIDEND_CRON', deployment),
+        enableTransactionRetryCron: schedulerFlag(env, 'ENABLE_TRANSACTION_RETRY_CRON', deployment),
         clientBaseUrl,
         corsOrigins,
         paymentGatewayRequireLive: requireLiveValue === 'true',

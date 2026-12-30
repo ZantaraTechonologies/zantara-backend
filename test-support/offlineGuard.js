@@ -3,8 +3,14 @@
 // The default unit suite must remain hermetic even when a developer has a
 // credentialed .env file. Explicit real-database tests use a separate command.
 process.env.NODE_ENV = 'test';
+process.env.ENABLE_DIVIDEND_CRON = 'false';
+process.env.ENABLE_TRANSACTION_RETRY_CRON = 'false';
 for (const name of [
     'MONGO_URI',
+    'MONGO_DB_NAME',
+    'EXPECTED_DB_NAME',
+    'PAYMENT_GATEWAY_ENVIRONMENT',
+    'PAYMENT_GATEWAY_REQUIRE_LIVE',
     'MAIL_USER',
     'MAIL_PASS',
     'PAYSTACK_SECRET_KEY',

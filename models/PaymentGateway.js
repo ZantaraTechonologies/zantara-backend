@@ -107,21 +107,20 @@ const paymentGatewaySchema = new mongoose.Schema({
     }
 }, { timestamps: true });
 
-function rejectPaymentGatewayHardDelete(next) {
+function rejectPaymentGatewayHardDelete() {
     const error = new Error('Payment gateway records cannot be hard-deleted. Deactivate the gateway instead.');
     error.code = 'PAYMENT_GATEWAY_HARD_DELETE_DISABLED';
     error.statusCode = 409;
-    next(error);
+    throw error;
 }
 
 paymentGatewaySchema.pre('deleteOne', { document: true, query: true }, rejectPaymentGatewayHardDelete);
 paymentGatewaySchema.pre('deleteMany', rejectPaymentGatewayHardDelete);
 paymentGatewaySchema.pre('findOneAndDelete', rejectPaymentGatewayHardDelete);
 paymentGatewaySchema.pre('findOneAndRemove', rejectPaymentGatewayHardDelete);
-paymentGatewaySchema.pre('bulkWrite', function(next, operations) {
+paymentGatewaySchema.pre('bulkWrite', function(operations) {
     const includesDelete = operations.some(operation => operation?.deleteOne || operation?.deleteMany);
-    if (includesDelete) return rejectPaymentGatewayHardDelete(next);
-    next();
+    if (includesDelete) rejectPaymentGatewayHardDelete();
 });
 
 // ─── INDEXES ──────────────────────────────────────────────────────────────────
@@ -150,17 +149,13 @@ paymentGatewaySchema.index(
 //    for concurrency-safe default assignment. The partial unique index above
 //    is the true enforcement layer.
 //
-paymentGatewaySchema.pre('save', async function (next) {
+paymentGatewaySchema.pre('save', function () {
     if (this.isModified('secretKey') && this.secretKey && !isEncrypted(this.secretKey)) {
         this.secretKey = encryptSecret(this.secretKey);
     }
 
     if (this.isModified('webhookSecret') && this.webhookSecret && !isEncrypted(this.webhookSecret)) {
         this.webhookSecret = encryptSecret(this.webhookSecret);
-    }
-
-    if (typeof next === 'function') {
-        next();
     }
 });
 

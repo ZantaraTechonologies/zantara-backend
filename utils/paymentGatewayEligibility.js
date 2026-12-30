@@ -1,6 +1,7 @@
 'use strict'
 
 const mongoose = require('mongoose')
+const { isEncrypted } = require('./crypto')
 
 const MONNIFY_BASE_URLS = Object.freeze({
   test: 'https://sandbox.monnify.com',
@@ -142,7 +143,41 @@ function isCustomerFundingEligible (gateway) {
   return hasExactMonnifyEligibility(gateway)
 }
 
+// Check hydrated credentials at the adapter boundary too: verification can use
+// archived snapshots even when the current gateway is inactive or rotated.
+function assertGatewayCredentials (gateway, { allowSandbox = false } = {}) {
+  const runtime = resolveCustomerFundingEnvironment()
+  if (!runtime) return
+  const { environment, publicKey, secretKey } = gateway
+  const adapter = String(gateway.adapterType || gateway.code || '').toLowerCase()
+  const base = String(gateway.baseUrl || '').replace(/\/$/, '')
+  const reject = () => {
+    const error = new Error('Payment gateway credentials or endpoint conflict with the payment environment')
+    error.code = 'PAYMENT_GATEWAY_RUNTIME_ENVIRONMENT_MISMATCH'
+    throw error
+  }
+  // Live deployments also support explicitly pinned, non-creditable sandbox
+  // validation. A test runtime must never instantiate a live adapter.
+  if (environment !== runtime && !(allowSandbox && environment === 'test')) reject()
+  if (typeof secretKey !== 'string' || !secretKey.trim() ||
+      isEncrypted(secretKey) || isEncrypted(gateway.webhookSecret)) reject()
+  if (adapter === 'paystack') {
+    if (!secretKey.startsWith(`sk_${environment}_`) ||
+        !publicKey?.startsWith(`pk_${environment}_`)) reject()
+  } else if (adapter === 'monnify') {
+    if (base !== MONNIFY_BASE_URLS[environment] || !publicKey ||
+        (environment === 'test' && !/^MK_TEST(?:_|$)/i.test(publicKey)) ||
+        (environment === 'live' && /^MK_TEST/i.test(publicKey))) reject()
+  } else if (adapter === 'flutterwave') {
+    if (base && base !== 'https://api.flutterwave.com/v3') reject()
+    const test = environment === 'test'
+    if (/^FLWSECK_TEST[-_]/i.test(secretKey) !== test ||
+        (publicKey && /^FLWPUBK_TEST[-_]/i.test(publicKey) !== test)) reject()
+  }
+}
+
 module.exports = {
+  assertGatewayCredentials,
   MONNIFY_BASE_URLS,
   plainMetadata,
   configurationVersion,

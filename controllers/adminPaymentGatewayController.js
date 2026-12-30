@@ -22,6 +22,7 @@ const {
 const { logAction } = require('./auditController')
 const {
   MONNIFY_BASE_URLS,
+  resolveCustomerFundingEnvironment,
   plainMetadata,
   configurationVersion,
   isCanonicalMonnify,
@@ -509,6 +510,7 @@ function hasUsableMonnifySigningSecret (snapshot) {
 function monnifyHistoricalSnapshot (gateway) {
   const snapshot = paymentGatewayService._snapshotGatewayConfig(gateway)
   if (hasUsableMonnifySigningSecret(snapshot)) return snapshot
+  if (resolveCustomerFundingEnvironment()) return snapshot
 
   const storedApiKey = String(snapshot.publicKey || '').trim()
   const legacyApiKey = String(process.env.MONNIFY_API_KEY || '').trim()
