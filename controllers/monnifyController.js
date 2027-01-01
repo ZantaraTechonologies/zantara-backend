@@ -22,7 +22,7 @@ const payment = async (req, res) => {
                 reference: err.reference,
             });
         }
-        res.status(500).json({ error: 'Monnify error: ' + err.message });
+        res.status(500).json({ error: 'Monnify initialization unavailable' });
     }
 };
 
@@ -51,7 +51,7 @@ const generateVirtualAccounts = async (req, res) => {
         console.error('[VirtualAccount] Monnify provisioning request failed', {
             code: err.code || 'MONNIFY_VIRTUAL_ACCOUNT_PROVISIONING_FAILED'
         });
-        res.status(err.httpStatus || 500).json({ error: err.message, code: err.code });
+        res.status(err.httpStatus || 500).json({ error: err.httpStatus && !err.response ? err.message : 'Virtual-account provisioning unavailable', code: err.code });
     }
 };
 
@@ -60,7 +60,7 @@ const webhook = async (req, res) => {
         const result = await paymentGatewayService.routeWebhook('monnify', req);
         return res.status(result.status || 200).send(result.message || 'OK');
     } catch (e) {
-        console.error('Monnify webhook error:', e);
+        console.error('Monnify webhook processing failed');
         return res.sendStatus(500);
     }
 };

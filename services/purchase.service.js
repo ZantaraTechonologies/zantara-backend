@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const { assertFinancialOperationsAllowed } = require('../config/stagingFinance');
 const Transaction = require('../models/Transaction');
 const User = require('../models/User');
 const Wallet = require('../models/Wallet');
@@ -143,6 +144,7 @@ class PurchaseService {
         preserveDispatchState = false,
         knownResponse = null
     } = {}) {
+        assertFinancialOperationsAllowed();
         const observedOutcome = knownResponse
             ? normalizeProviderOutcome(knownResponse).outcome
             : PROVIDER_OUTCOMES.UNKNOWN;
@@ -216,6 +218,7 @@ class PurchaseService {
     }
 
     async resumeUndispatchedPurchase(transaction, providerCall) {
+        assertFinancialOperationsAllowed();
         if (!transaction || transaction.status !== 'pending' || transaction.dispatchState !== 'not_dispatched') {
             return this._existingTransactionResult(transaction);
         }
@@ -271,6 +274,7 @@ class PurchaseService {
     }
 
     async _recordProviderEvidence(transaction, response, isRequery = false) {
+        assertFinancialOperationsAllowed();
         const normalized = normalizeProviderOutcome(response);
         const receivedFulfillment = normalizeFulfillment(normalized);
         const existingFulfillment = decryptFulfillment(transaction.fulfillment);
@@ -350,6 +354,7 @@ class PurchaseService {
     }
 
     async _finalizeSuccessfulPurchase(transactionId, { requireFulfillment = false } = {}) {
+        assertFinancialOperationsAllowed();
         const session = await mongoose.startSession();
         session.startTransaction();
         let referralNotificationIntent = null;
@@ -481,6 +486,7 @@ class PurchaseService {
     }
 
     async resolveExistingTransaction(transactionId, response, { isRequery = false } = {}) {
+        assertFinancialOperationsAllowed();
         const transaction = await Transaction.findById(transactionId);
         if (!transaction) throw new Error('Transaction not found');
 
@@ -607,6 +613,7 @@ class PurchaseService {
         recoveryPayload,
         requestFingerprint
     }) {
+        assertFinancialOperationsAllowed();
         let transaction;
         let user;
         let reference;

@@ -151,10 +151,7 @@ async function run() {
                 () => validateMetadata({ broadbandPurchaseUrl: 'https://user:password@provider.example/buy' }),
                 /embedded credentials/
             );
-            assert.strictEqual(
-                validateMetadata({ broadbandPurchaseUrl: 'http://127.0.0.1:8080/buy' }).broadbandPurchaseUrl,
-                'http://127.0.0.1:8080/buy'
-            );
+            assert.throws(() => validateMetadata({ broadbandPurchaseUrl: 'http://127.0.0.1:8080/buy' }), /HTTPS URL/);
         } finally {
             if (originalEnvironment === undefined) delete process.env.NODE_ENV;
             else process.env.NODE_ENV = originalEnvironment;
@@ -1794,9 +1791,11 @@ async function run() {
         assert.strictEqual(verifyHandlers[1], requireOnboardingComplete);
         assert.strictEqual(verifyHandlers[2], broadbandVerificationLimiter);
         assert.strictEqual(purchaseHandlers[0], verifyJWT);
-        assert.strictEqual(purchaseHandlers[2], requireOnboardingComplete);
-        assert.strictEqual(purchaseHandlers[3], requireLegalCompliance);
-        assert.strictEqual(purchaseHandlers[4], pinLimiter);
+        assert.strictEqual(purchaseHandlers[1], require('../config/stagingFinance').requireFinancialOperations);
+        assert.strictEqual(purchaseHandlers[2], broadbandController.replayBroadbandPurchase);
+        assert.strictEqual(purchaseHandlers[3], requireOnboardingComplete);
+        assert.strictEqual(purchaseHandlers[4], requireLegalCompliance);
+        assert.strictEqual(purchaseHandlers[5], pinLimiter);
     });
 
     await test('Decrypted context contains no credentials or provider configuration', () => {

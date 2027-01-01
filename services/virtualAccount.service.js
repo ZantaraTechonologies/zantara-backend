@@ -1,6 +1,7 @@
 'use strict';
 
 const crypto = require('crypto');
+const { assertFinancialOperationsAllowed, financialOperationsRestricted } = require('../config/stagingFinance');
 const mongoose = require('mongoose');
 const User = require('../models/User');
 const PaymentGateway = require('../models/PaymentGateway');
@@ -910,6 +911,7 @@ class VirtualAccountService {
         monnifyConsent = false,
         verifyLegal = false
     } = {}) {
+        assertFinancialOperationsAllowed();
         try {
             await this._assertOnboardingEligibility(userId);
             if (verifyLegal) await this._assertLegalEligibility(userId);
@@ -999,6 +1001,7 @@ class VirtualAccountService {
     }
 
     scheduleEligibleProvisioning({ userId, before, after, source = 'onboarding_transition' } = {}) {
+        if (financialOperationsRestricted()) return false;
         if (!userId || !after?.complete || before?.complete === true) return false;
         console.info('[VirtualAccount] Provisioning eligibility evaluation scheduled', { source });
         queueMicrotask(() => {
@@ -1106,6 +1109,7 @@ class VirtualAccountService {
     }
 
     async requestBankAccounts({ userId, providers: requestedProviders, consents = {}, retryRejectedProviders = [] } = {}) {
+        assertFinancialOperationsAllowed();
         await this._assertOnboardingEligibility(userId);
         await this._assertLegalEligibility(userId);
         const user = await this.repository.getUser(userId);
@@ -1202,6 +1206,7 @@ class VirtualAccountService {
     }
 
     async _recoverMissedEligibility({ limit = ELIGIBILITY_SWEEP_BATCH_SIZE } = {}) {
+        assertFinancialOperationsAllowed();
         const summary = { scanned: 0, eligible: 0, active: 0, pending: 0, failed: 0 };
         if (typeof this.repository.listEligibilitySweepPage !== 'function') return summary;
 
@@ -1270,6 +1275,7 @@ class VirtualAccountService {
     }
 
     async recoverProvisioning({ now = new Date(), limit = RECOVERY_BATCH_SIZE } = {}) {
+        assertFinancialOperationsAllowed();
         if (this.recoveryRunning) return { skipped: true, reason: 'already_running', scanned: 0, claimed: 0 };
         this.recoveryRunning = true;
         const summary = {
@@ -1591,6 +1597,7 @@ class VirtualAccountService {
     }
 
     async _provisionPaystack({ user, gateway, adapter, preferredBank, provisioningKey, token, existingAccount, previousOperation, consentEvidence }) {
+        assertFinancialOperationsAllowed();
         this._validatePaystackPreferredBank(gateway, preferredBank);
         await this._assertPaystackProviderCapability(adapter, gateway, preferredBank);
         const customerData = adapter.getVirtualAccountCustomer(user);
@@ -1848,6 +1855,7 @@ class VirtualAccountService {
     }
 
     async handlePaystackAssignmentWebhook({ gateway, normalized }) {
+        assertFinancialOperationsAllowed();
         const gatewayId = String(gateway?._id || '');
         const adapterType = String(gateway?.adapterType || gateway?.code || '').toLowerCase();
         if (!gatewayId || adapterType !== 'paystack') {
@@ -2138,6 +2146,7 @@ class VirtualAccountService {
     }
 
     async _provisionMonnify({ user, gateway, adapter, provisioningKey, token, consentEvidence, existingOperation, verifiedIdentity }) {
+        assertFinancialOperationsAllowed();
         adapter.assertVirtualAccountCustomer(user);
         const accountReference = `VIRTUAL_${user._id}`;
         let result = null;
@@ -2268,6 +2277,7 @@ class VirtualAccountService {
         verifyLegal = false,
         internalRecovery = false
     }) {
+        assertFinancialOperationsAllowed();
         const normalizedCode = String(providerCode || '').trim().toLowerCase();
         if (!userId || !normalizedCode) {
             throw this._error('User and virtual-account provider are required', 'VIRTUAL_ACCOUNT_REQUEST_INVALID');

@@ -1,6 +1,7 @@
 const express = require('express')
 const router = express.Router()
 const { verifyJWT, checkRoles } = require('../middlewares/auth')
+const { requireFinancialOperations } = require('../config/stagingFinance')
 const {
     getFilteredTransactions,
     getAllUsers,
@@ -26,6 +27,7 @@ const adminHierarchyController = require('../controllers/adminHierarchyControlle
 
 // Admin middleware: Must be logged in and have 'admin' or 'superAdmin' role
 router.use(verifyJWT, checkRoles('admin', 'superAdmin'));
+const superAdmin = checkRoles('superAdmin')
 
 router.get('/transactions', getFilteredTransactions)
 router.get('/users', getAllUsers)
@@ -58,17 +60,17 @@ router.get('/settings/commission-caps', checkRoles('superAdmin'), getCommissionC
 router.put('/settings/commission-caps', checkRoles('superAdmin'), updateCommissionCaps)
 
 // Wallet Management
-router.post('/users/:userId/credit', checkRoles('superAdmin'), adminCreditWallet)
-router.post('/users/:userId/debit', checkRoles('superAdmin'), adminDebitWallet)
+router.post('/users/:userId/credit', checkRoles('superAdmin'), requireFinancialOperations, adminCreditWallet)
+router.post('/users/:userId/debit', checkRoles('superAdmin'), requireFinancialOperations, adminDebitWallet)
 router.get('/users/export/csv', exportUsersCSV)
 
 // Service Management
 router.get('/services', serviceController.getAdminServices)
-router.post('/services', serviceController.createService)
-router.put('/services/:id', serviceController.updateService)
-router.delete('/services/:id', serviceController.deleteService)
-router.post('/services/sync-costs', serviceController.bulkSyncCosts)
-router.post('/services/import', serviceController.bulkImportServices)
+router.post('/services', superAdmin, serviceController.createService)
+router.put('/services/:id', superAdmin, serviceController.updateService)
+router.delete('/services/:id', superAdmin, serviceController.deleteService)
+router.post('/services/sync-costs', superAdmin, serviceController.bulkSyncCosts)
+router.post('/services/import', superAdmin, serviceController.bulkImportServices)
 
 // Provider Management (SuperAdmin only for mutation operations)
 router.get('/providers', providerController.getAllProviders)
@@ -80,41 +82,41 @@ router.post('/providers/:id/test-connection', checkRoles('superAdmin'), provider
 
 // Business Settings
 router.get('/settings/business', adminSettingController.getBusinessSettings)
-router.post('/settings/business', adminSettingController.updateBusinessSettings)
+router.post('/settings/business', superAdmin, adminSettingController.updateBusinessSettings)
 
 // Notification Settings
 router.get('/settings/notifications', adminSettingController.getNotificationSettings)
-router.post('/settings/notifications', adminSettingController.updateNotificationSettings)
+router.post('/settings/notifications', superAdmin, adminSettingController.updateNotificationSettings)
 
 // Normalized Hierarchy & Pricing Rules (Batch 3)
 router.get('/hierarchy/pricing-rules', adminHierarchyController.getPricingRules)
-router.post('/hierarchy/pricing-rules', adminHierarchyController.createPricingRule)
-router.put('/hierarchy/pricing-rules/:id', adminHierarchyController.updatePricingRule)
-router.delete('/hierarchy/pricing-rules/:id', adminHierarchyController.deletePricingRule)
+router.post('/hierarchy/pricing-rules', superAdmin, adminHierarchyController.createPricingRule)
+router.put('/hierarchy/pricing-rules/:id', superAdmin, adminHierarchyController.updatePricingRule)
+router.delete('/hierarchy/pricing-rules/:id', superAdmin, adminHierarchyController.deletePricingRule)
 
 router.get('/hierarchy/provider-offers', adminHierarchyController.getProviderOffers)
-router.post('/hierarchy/provider-offers', adminHierarchyController.createProviderOffer)
-router.put('/hierarchy/provider-offers/:id', adminHierarchyController.updateProviderOffer)
-router.delete('/hierarchy/provider-offers/:id', adminHierarchyController.deleteProviderOffer)
+router.post('/hierarchy/provider-offers', superAdmin, adminHierarchyController.createProviderOffer)
+router.put('/hierarchy/provider-offers/:id', superAdmin, adminHierarchyController.updateProviderOffer)
+router.delete('/hierarchy/provider-offers/:id', superAdmin, adminHierarchyController.deleteProviderOffer)
 router.get('/hierarchy/identities', adminHierarchyController.getServiceIdentities)
-router.post('/hierarchy/identities', adminHierarchyController.createServiceIdentity)
-router.put('/hierarchy/identities/:id', adminHierarchyController.updateServiceIdentity)
-router.delete('/hierarchy/identities/:id', adminHierarchyController.deleteServiceIdentity)
+router.post('/hierarchy/identities', superAdmin, adminHierarchyController.createServiceIdentity)
+router.put('/hierarchy/identities/:id', superAdmin, adminHierarchyController.updateServiceIdentity)
+router.delete('/hierarchy/identities/:id', superAdmin, adminHierarchyController.deleteServiceIdentity)
 router.get('/hierarchy/metadata', adminHierarchyController.getHierarchyMetadata)
-router.post('/hierarchy/purge-noisy-data', adminHierarchyController.safePurgeNoisyData)
+router.post('/hierarchy/purge-noisy-data', superAdmin, adminHierarchyController.safePurgeNoisyData)
 
 // Master Data Management (Phase A)
 router.get('/hierarchy/categories', adminHierarchyController.manageCategories)
-router.post('/hierarchy/categories', adminHierarchyController.manageCategories)
-router.put('/hierarchy/categories/:id', adminHierarchyController.manageCategories)
+router.post('/hierarchy/categories', superAdmin, adminHierarchyController.manageCategories)
+router.put('/hierarchy/categories/:id', superAdmin, adminHierarchyController.manageCategories)
 
 router.get('/hierarchy/types', adminHierarchyController.manageServiceTypes)
-router.post('/hierarchy/types', adminHierarchyController.manageServiceTypes)
-router.put('/hierarchy/types/:id', adminHierarchyController.manageServiceTypes)
+router.post('/hierarchy/types', superAdmin, adminHierarchyController.manageServiceTypes)
+router.put('/hierarchy/types/:id', superAdmin, adminHierarchyController.manageServiceTypes)
 
 router.get('/hierarchy/brands', adminHierarchyController.manageBrands)
-router.post('/hierarchy/brands', adminHierarchyController.manageBrands)
-router.put('/hierarchy/brands/:id', adminHierarchyController.manageBrands)
+router.post('/hierarchy/brands', superAdmin, adminHierarchyController.manageBrands)
+router.put('/hierarchy/brands/:id', superAdmin, adminHierarchyController.manageBrands)
 
 // Pricing Integrity Observability (Batch 3.2)
 router.get('/pricing-integrity/report', getPricingIntegrityReport)

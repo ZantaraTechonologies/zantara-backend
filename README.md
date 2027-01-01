@@ -227,6 +227,8 @@ CORS_ORIGIN=https://staging.example.com,https://admin-staging.example.com
 ONBOARDING_ENFORCEMENT_MODE=observe
 PAYMENT_GATEWAY_REQUIRE_LIVE=false
 PAYMENT_GATEWAY_ENVIRONMENT=test
+STAGING_FINANCIAL_OPERATIONS_ENABLED=false
+MAINTENANCE_MODE=false
 ENABLE_DIVIDEND_CRON=false
 ENABLE_TRANSACTION_RETRY_CRON=false
 ```
@@ -259,6 +261,20 @@ ENABLE_TRANSACTION_RETRY_CRON=true
 - Configure Monnify and Flutterwave in the database, including webhook credentials and Monnify contract code. In test staging use `https://sandbox.monnify.com` with `MK_TEST_` credentials and Flutterwave v3 test keys (`FLWSECK_TEST-`, optional `FLWPUBK_TEST-`). Live Monnify uses `https://api.monnify.com`. Flutterwave uses `https://api.flutterwave.com/v3` in both modes. Review archived credentials too. Payment adapters do not fill missing fields from process secrets. Keep live credentials and production data out of staging; the payment switch does not sandbox VTU, mail or SMS.
 
 ---
+
+### Restricted staging and operational access
+
+`STAGING_FINANCIAL_OPERATIONS_ENABLED` accepts `true` or `false`. Omission means false; blank or invalid values fail startup. Only `NODE_ENV=staging` applies the restriction. In production this flag has no effect. Keep it false on shared staging. Setting it true enables real financial code paths, including VTU calls, and must be limited to an approved, isolated test environment with sandbox providers. It never overrides payment environment checks, role checks, onboarding, legal acceptance, PIN checks or the shareholding hold.
+
+With the restriction active, both scheduler flags are still required and validated, but neither job starts. Scheduled retries, credential SMS recovery, automatic account provisioning and manual dividends are blocked. `MAINTENANCE_MODE=false` permits normal UI use; `true` adds the existing broad maintenance response and is not a financial safety control. Payment webhooks are mounted before that maintenance middleware and have their own financial guard. Keep `PAYMENT_GATEWAY_REQUIRE_LIVE=false` and `PAYMENT_GATEWAY_ENVIRONMENT=test` for staging. Paystack readiness still runs before listening.
+
+- Financial handlers return **403** with `{"success":false,"code":"STAGING_FINANCIAL_OPERATIONS_DISABLED","message":"Financial operations are disabled in staging."}` after applicable access checks. Show a disabled action and stop polling; do not retry automatically. This includes GET payment verification, transaction status/requery, manual reconciliation, payment webhooks, hosted checkouts, merchant replacement, funding eligibility approval, withdrawals, transfers, adjustments, physical disbursements, investment operations and account provisioning. Blocked webhooks do not acknowledge delivery or record an event.
+- Auth, onboarding, legal acceptance, support, KYC, the public active storefront, authenticated prices, customer history, balances, existing virtual accounts, notifications and administrative read views retain their access rules. Registration and OTP flows can still send communications. Use dedicated test recipients and staging delivery settings.
+- Administrators retain analytics, user/transaction and catalogue reads, KYC review, support and broadcast management. SuperAdmin is required for service imports/sync/writes, hierarchy changes including pricing, offers and purges, business and notification settings writes, notification diagnostics/tests and withdrawal decisions. Provider/gateway changes, reconciliation writes, financial adjustments, commission changes, system status and audit logs retain SuperAdmin gates. A permitted configuration write can still change routing; it does not authorize a financial operation.
+- Use `/api/admin/system/status` for passive database-backed state. `stale` means historical only, `unverified` means no current proof, `unconfigured` means missing setup and `restricted_in_staging` means disabled by policy. Explicit probes report `reachable`, `authenticated` (null for unknown), and `functional`. A reachability check performs HEAD at the origin without credentials. HTTP 401/403 never indicates successful authentication. The gateway test uses test balances or sandbox authentication in staging. It does not activate a gateway or create checkout evidence. Monnify approval still requires timely verified evidence; inconclusive or expired validation requires the existing reconciliation flow.
+- A successful provider balance can be zero. `balanceStatus` is `fresh`, `stale` (previous measurement), or `unavailable` (null). Do not display a failed refresh as live or coerce null to zero. `*Configured` indicates presence and `*Valid` indicates local authenticated decryption, **not** upstream acceptance. Monnify API keys, unrecognized metadata, upstream transport data and detailed provider errors are withheld. Leave credential fields untouched on unrelated edits. Use explicit supported fields for metadata edits instead of re-submitting a redacted response.
+- Before rollout, verify stored provider secrets are encrypted with the existing database key. Staging and production require public HTTPS destinations. All redirects and Universal cross-origin endpoint overrides are refused. Use the final canonical API URL. Native payment and VTPass hosts are pinned. Universal probes allow known balance/variation path shapes, GET/POST, safe literal parameters and server-side auth templates. `balanceBody`, `variationsBody`, `queryBody` and `verifyBody` remain operation-specific; GET does not append body values. Check custom paths, body fields and header names against the adapter before release. Do not use credentials in URLs.
+- Paystack utilities obtain database configuration. Legacy Monnify and Flutterwave utilities reject configured payment runtimes; the empty-database Flutterwave fallback is limited to unconfigured local use. The seed tool and migration scripts are separate CLI tools, not startup steps. Do not run them to restore routing.
 
 # 8. Running the Application
 
@@ -590,9 +606,9 @@ If a provider fails, a **wallet refund is automatically issued**.
 - **Expected Response**: `{ "data": [...] }`
 
 #### 5. Process Withdrawals
-- **Purpose**: Approve/Reject payout and finalize ledger.
-- **Method**: `PUT` | **Path**: `/api/withdrawal/:id`
-- **Request Body**: `{ "status": "approved", "adminNote": "..." }`
+- **Purpose**: SuperAdmin approval/rejection and settlement (financial operation).
+- **Method**: `POST` | **Path**: `/api/withdrawal/:id/process`
+- **Request Body**: `{ "action": "approve", "adminNote": "..." }`
 - **Expected Response**: `{ "message": "Withdrawal processed" }`
 
 ---
@@ -600,9 +616,11 @@ If a provider fails, a **wallet refund is automatically issued**.
 ### 12.10 Analytics (`/api/admin/stats`)
 
 #### 1. Daily Reports
+Verified `admin` or `superAdmin` access is required.
 - **GET** `/transactions/daily`: Transaction volume trends.
 - **GET** `/transactions/daily-revenue`: Financial success stats.
 - **GET** `/services/top-used`: Product popularity.
+- **GET** `/users/registrations/daily`: Registration trends.
 
 ---
 

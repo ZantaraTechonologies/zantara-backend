@@ -19,6 +19,7 @@ const {
 } = require('./config/db')
 const { assertOnboardingConfiguration } = require('./config/onboarding')
 const { validateRuntimeConfiguration } = require('./config/runtime')
+const { requireFinancialOperations } = require('./config/stagingFinance')
 const { resolveCustomerFundingEnvironment } = require('./utils/paymentGatewayEligibility')
 const securityHeaders = require('./middlewares/securityHeaders')
 
@@ -58,14 +59,15 @@ app.use('/api/webhooks', require('./routes/webhooks'))
 const { webhook } = require('./controllers/paystackController')
 const paystackRawBody = express.raw({ type: '*/*' })
 // Keep every externally reachable compatibility URL on the same verified path.
-app.post('/webhooks/paystack', paystackRawBody, webhook)
-app.post('/api/paystack/webhook', paystackRawBody, webhook)
-app.post('/api/wallet/paystack/webhook', paystackRawBody, webhook)
+app.post('/webhooks/paystack', requireFinancialOperations, paystackRawBody, webhook)
+app.post('/api/paystack/webhook', requireFinancialOperations, paystackRawBody, webhook)
+app.post('/api/wallet/paystack/webhook', requireFinancialOperations, paystackRawBody, webhook)
 
 // ---- MONNIFY WEBHOOK ----
 const { webhook: monnifyWebhook } = require('./controllers/monnifyController')
 app.post(
   '/webhooks/monnify',
+  requireFinancialOperations,
   express.raw({ type: 'application/json' }),
   monnifyWebhook
 )
@@ -80,7 +82,7 @@ app.use(express.urlencoded({ extended: true })) // Parse form data
 const {
   webhook: flutterwaveWebhook
 } = require('./controllers/flutterwaveController')
-app.post('/webhooks/flutterwave', flutterwaveWebhook)
+app.post('/webhooks/flutterwave', requireFinancialOperations, flutterwaveWebhook)
 // --------------------------------------------------------------------
 
 // Logging, caching headers, etc.

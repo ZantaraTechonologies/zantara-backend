@@ -22,6 +22,13 @@ class BasePaymentAdapter {
         return error;
     }
 
+    _assertDiagnosticContext(adapterType) {
+        const { assertGatewayCredentials } = require('../../utils/paymentGatewayEligibility');
+        const staging = String(process.env.NODE_ENV).trim().toLowerCase() === 'staging';
+        if (staging && this.config.environment !== 'test') throw new Error('Staging requires a sandbox gateway');
+        assertGatewayCredentials({ ...this.config, adapterType, baseUrl: this.baseUrl }, { allowSandbox: true });
+    }
+
     /**
      * Initializes a payment session with the gateway.
      * @param {Object} params

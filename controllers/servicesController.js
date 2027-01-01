@@ -1,4 +1,5 @@
 const purchaseService = require('../services/purchase.service')
+const { operationalView } = require('../utils/credentialDisplay')
 const providerService = require('../services/provider.service')
 const Pin = require('../models/Pin')
 const Service = require('../models/Service')
@@ -108,7 +109,7 @@ const purchaseAirtime = async (req, res) => {
         return sendPurchaseOutcome(res, result, 'Airtime sent successfully', 'Service provider currently unavailable')
     } catch (err) {
 
-        return sendResponse(res, { status: 500, success: false, message: err?.message || 'Server error', error: err })
+        return sendResponse(res, { status: 500, success: false, message: 'Check transaction history before retrying this purchase.' })
     }
 }
 
@@ -166,7 +167,7 @@ const purchaseData = async (req, res) => {
 
         return sendPurchaseOutcome(res, result, 'Data purchase successful', 'Service provider currently unavailable')
     } catch (err) {
-        return sendResponse(res, { status: 500, success: false, message: err.message || 'Server error', error: err })
+        return sendResponse(res, { status: 500, success: false, message: 'Check transaction history before retrying this purchase.' })
     }
 }
 
@@ -361,9 +362,9 @@ const verifyMeter = async (req, res) => {
         const vendorServiceID = procurementService.resolveProviderServiceCode(service, offer);
 
         const result = await verifyMeterWithProvider({ billersCode, serviceID: vendorServiceID, type }, provider);
-        return sendResponse(res, { data: result });
+        return sendResponse(res, { data: operationalView(result) });
     } catch (err) {
-        return sendResponse(res, { status: 500, success: false, message: 'Meter verification failed', error: err });
+        return sendResponse(res, { status: 500, success: false, message: 'Meter verification failed' });
     }
 }
 
@@ -389,9 +390,9 @@ const verifySmartcard = async (req, res) => {
         const vendorServiceID = procurementService.resolveProviderServiceCode(service, offer);
 
         const result = await verifyMeterWithProvider({ billersCode, serviceID: vendorServiceID, type }, provider);
-        return sendResponse(res, { data: result });
+        return sendResponse(res, { data: operationalView(result) });
     } catch (err) {
-        return sendResponse(res, { status: 500, success: false, message: 'Smartcard verification failed', error: err });
+        return sendResponse(res, { status: 500, success: false, message: 'Smartcard verification failed' });
     }
 }
 
@@ -417,9 +418,9 @@ const verifyExamProfile = async (req, res) => {
         const vendorServiceID = procurementService.resolveProviderServiceCode(service, offer);
 
         const result = await verifyMeterWithProvider({ billersCode, serviceID: vendorServiceID, type }, provider);
-        return sendResponse(res, { data: result });
+        return sendResponse(res, { data: operationalView(result) });
     } catch (err) {
-        return sendResponse(res, { status: 500, success: false, message: 'Profile verification failed', error: err });
+        return sendResponse(res, { status: 500, success: false, message: 'Profile verification failed' });
     }
 }
 
@@ -477,7 +478,7 @@ const payElectricityBill = async (req, res) => {
 
         return sendPurchaseOutcome(res, result, 'Electricity bill paid successfully', 'Service provider currently unavailable')
     } catch (err) {
-        return sendResponse(res, { status: 500, success: false, message: err.message || 'Server error', error: err })
+        return sendResponse(res, { status: 500, success: false, message: 'Check transaction history before retrying this purchase.' })
     }
 }
 
@@ -534,7 +535,7 @@ const rechargeCable = async (req, res) => {
 
         return sendPurchaseOutcome(res, result, 'Cable subscription successful', 'Service provider currently unavailable')
     } catch (err) {
-        return sendResponse(res, { status: 500, success: false, message: err.message || 'Server error', error: err })
+        return sendResponse(res, { status: 500, success: false, message: 'Check transaction history before retrying this purchase.' })
     }
 }
 
@@ -607,7 +608,7 @@ const purchaseExamPin = async (req, res) => {
             }
         })
     } catch (err) {
-        return sendResponse(res, { status: 500, success: false, message: err.message || 'Server error', error: err })
+        return sendResponse(res, { status: 500, success: false, message: 'Check transaction history before retrying this purchase.' })
     }
 }
 

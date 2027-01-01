@@ -595,6 +595,7 @@ test('recovery route preserves JWT, SuperAdmin, limiter, and handler ordering', 
   )
   assert.match(
     routeSource,
-    /router\.post\('\/:id\/recover-monnify-gateway-test', verifyJWT, checkRoles\('superAdmin'\), adminReauthenticationLimiter, recoverMonnifyGatewayTest\)/
+    /const merchantOperation = \[verifyJWT, checkRoles\('superAdmin'\), requireFinancialOperations, adminReauthenticationLimiter\]/
   )
+  assert.match(routeSource, /router\.post\('\/:id\/recover-monnify-gateway-test', merchantOperation, recoverMonnifyGatewayTest\)/)
 })

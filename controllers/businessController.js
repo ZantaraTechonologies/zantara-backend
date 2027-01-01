@@ -1,4 +1,5 @@
 const Transaction = require('../models/Transaction');
+const { operationalView } = require('../utils/credentialDisplay');
 const Expense = require('../models/Expense');
 const Settlement = require('../models/Settlement');
 const Wallet = require('../models/Wallet');
@@ -95,7 +96,7 @@ exports.getOverview = async (req, res) => {
         ]);
 
         const unifiedFlow = [
-            ...recentTxns.map(t => ({ ...t, flowType: 'transaction', date: t.createdAt })),
+            ...operationalView(recentTxns).map(t => ({ ...t, flowType: 'transaction', date: t.createdAt })),
             ...recentExpenses.map(e => ({ ...e, flowType: 'expense', date: e.createdAt, type: 'expense' })),
             ...recentSettlements.map(s => ({ ...s, flowType: 'settlement', date: s.createdAt, type: 'settlement' }))
         ].sort((a, b) => new Date(b.date) - new Date(a.date)).slice(0, 30);
@@ -142,35 +143,16 @@ exports.getBusinessWallet = async (req, res) => {
         const stats = walletStats[0] || { totalBalance: 0, totalFrozen: 0 };
 
         // 3. API Vendor Balance (Safely check active provider without crashing)
-        let apiBalance = { success: false, balance: 0 };
+        let apiBalance = { success: false, balance: null, balanceStatus: 'unavailable' };
         try {
             const activeProvider = await Provider.findOne({ status: 'active' });
-            if (activeProvider) {
-                try {
-                    const adapter = await providerService.getAdapterInstance(activeProvider.name);
-                    const balRes = await adapter.checkBalance();
-                    if (balRes && balRes.success) {
-                        apiBalance = { success: true, balance: Number(balRes.balance) || 0 };
-                        // Persist latest balance in background
-                        activeProvider.balance = apiBalance.balance;
-                        activeProvider.lastBalanceCheck = new Date();
-                        await activeProvider.save().catch(() => {});
-                    } else if (typeof activeProvider.balance === 'number') {
-                        apiBalance = { success: true, balance: activeProvider.balance };
-                    }
-                } catch (adapterErr) {
-                    console.warn(`[getBusinessWallet] Live balance check failed for ${activeProvider.name}:`, adapterErr.message);
-                    if (typeof activeProvider.balance === 'number') {
-                        apiBalance = { success: true, balance: activeProvider.balance };
-                    }
-                }
-            }
+            apiBalance = await providerService.refreshBalance(activeProvider);
         } catch (provErr) {
             console.warn('[getBusinessWallet] Provider lookup error:', provErr.message);
         }
 
         // 4. Paystack Gateway Balance
-        let paystackBalance = { success: false, balance: 0 };
+        let paystackBalance = { success: false, balance: null };
         try {
             paystackBalance = await paystack.getPaystackBalance();
         } catch (psErr) {
@@ -183,9 +165,10 @@ exports.getBusinessWallet = async (req, res) => {
                 platformBalance: stats.totalBalance,
                 reservedPayouts: stats.totalFrozen,
                 apiVendorBalance: apiBalance.balance,
-                apiVendorStatus: apiBalance.success ? 'online' : 'error',
+                apiVendorStatus: apiBalance.success ? 'online' : apiBalance.balanceStatus,
+                lastBalanceCheck: apiBalance.lastBalanceCheck || null,
                 gatewayBalance: paystackBalance.balance,
-                gatewayStatus: paystackBalance.success ? 'online' : 'error',
+                gatewayStatus: paystackBalance.success ? 'online' : paystackBalance.status || 'unavailable',
                 escrowFlow: stats.totalFrozen * 0.4, // illustrative
                 operatingBuffer: 500000 // typical threshold
             }
@@ -212,7 +195,7 @@ exports.getCostLedger = async (req, res) => {
         }
 
         const ledger = await Transaction.find(filter).sort({ createdAt: -1 }).limit(100);
-        res.json({ success: true, data: ledger });
+        res.json({ success: true, data: operationalView(ledger) });
     } catch (error) {
         res.status(500).json({ success: false, message: error.message });
     }
@@ -225,7 +208,7 @@ exports.getCashFlow = async (req, res) => {
     try {
         // Implementation for cash flow ledger rows
         res.json({ success: true, data: {
-            rows: await Transaction.find({ status: 'success' }).sort({ createdAt: -1 }).limit(20)
+            rows: operationalView(await Transaction.find({ status: 'success' }).sort({ createdAt: -1 }).limit(20))
         }});
     } catch (error) {
         res.status(500).json({ success: false, message: error.message });
@@ -240,7 +223,7 @@ exports.getRefundsLosses = async (req, res) => {
         const data = await Transaction.find({ 
             $or: [{ status: 'failed' }, { isLoss: true }] 
         }).sort({ createdAt: -1 }).limit(50);
-        res.json({ success: true, data });
+        res.json({ success: true, data: operationalView(data) });
     } catch (error) {
         res.status(500).json({ success: false, message: error.message });
     }

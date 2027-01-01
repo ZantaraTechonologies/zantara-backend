@@ -1,5 +1,6 @@
-const axios = require('axios');
+const axios = require('../../utils/outbound').nativeClient('flutterwave');
 const BasePaymentAdapter = require('./base-payment.adapter');
+const { assertFinancialOperationsAllowed } = require('../../config/stagingFinance');
 
 class FlutterwaveAdapter extends BasePaymentAdapter {
     constructor(gatewayConfig = {}) {
@@ -8,6 +9,7 @@ class FlutterwaveAdapter extends BasePaymentAdapter {
     }
 
     async initializePayment({ user, amount, channel, channels, reference, callbackUrl, metadata = {} }) {
+        assertFinancialOperationsAllowed();
         if (!user || !user.email) {
             throw this._definitiveInitializationError('FlutterwaveAdapter: customer email is required');
         }
@@ -67,6 +69,7 @@ class FlutterwaveAdapter extends BasePaymentAdapter {
     }
 
     async verifyPayment(reference) {
+        assertFinancialOperationsAllowed();
         if (!reference) throw new Error('FlutterwaveAdapter: reference is required for verification');
 
         const config = {
@@ -151,19 +154,20 @@ class FlutterwaveAdapter extends BasePaymentAdapter {
 
     async testConnection() {
         try {
+            this._assertDiagnosticContext('flutterwave');
             const response = await axios.get(`${this.baseUrl}/balances`, {
                 headers: { Authorization: `Bearer ${this.secretKey}` },
                 timeout: 10000
             });
-            if (response.data && response.data.status === 'success') {
+            if ((!response.status || response.status === 200) && response.data?.status === 'success' && Array.isArray(response.data.data)) {
                 return {
                     success: true,
                     message: 'Connected to Flutterwave successfully'
                 };
             }
-            return { success: false, message: response.data?.message || 'Flutterwave test connection failed' };
+            return { success: false, message: 'Flutterwave test connection failed', upstreamStatus: response.status };
         } catch (err) {
-            return { success: false, message: err.response?.data?.message || err.message };
+            return { success: false, message: 'Flutterwave test connection failed', upstreamStatus: err.response?.status };
         }
     }
 }

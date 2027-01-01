@@ -5,9 +5,9 @@ const { isIP } = require('node:net');
 const KNOWN_ENVIRONMENTS = new Set(['development', 'test', 'staging', 'production']);
 const DEPLOYMENT_ENVIRONMENTS = new Set(['staging', 'production']);
 
-function schedulerFlag(env, name, deployment) {
+function booleanFlag(env, name, required = false) {
     if (env[name] === undefined) {
-        if (deployment) throw new Error(`${name} must be explicitly set in staging and production`);
+        if (required) throw new Error(`${name} must be explicitly set in staging and production`);
         return false;
     }
     const value = String(env[name]).trim().toLowerCase();
@@ -92,12 +92,15 @@ function validateRuntimeConfiguration(env = process.env) {
         throw new Error('PORT must be an integer from 1 to 65535');
     }
 
+    const stagingFinancialOperationsEnabled = booleanFlag(env, 'STAGING_FINANCIAL_OPERATIONS_ENABLED');
+    const allowJobs = nodeEnv !== 'staging' || stagingFinancialOperationsEnabled;
     return {
         nodeEnv,
+        stagingFinancialOperationsEnabled,
         host,
         port: Number(port),
-        enableDividendCron: schedulerFlag(env, 'ENABLE_DIVIDEND_CRON', deployment),
-        enableTransactionRetryCron: schedulerFlag(env, 'ENABLE_TRANSACTION_RETRY_CRON', deployment),
+        enableDividendCron: booleanFlag(env, 'ENABLE_DIVIDEND_CRON', deployment) && allowJobs,
+        enableTransactionRetryCron: booleanFlag(env, 'ENABLE_TRANSACTION_RETRY_CRON', deployment) && allowJobs,
         clientBaseUrl,
         corsOrigins,
         paymentGatewayRequireLive: requireLiveValue === 'true',

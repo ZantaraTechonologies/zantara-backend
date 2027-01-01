@@ -1,10 +1,12 @@
 const axios = require('axios');
 const BaseAdapter = require('./base.adapter');
+const { assertFinancialOperationsAllowed } = require('../config/stagingFinance');
 const { PROVIDER_OUTCOMES } = require('../utils/providerOutcome');
 const { normalizeFulfillment } = require('../utils/fulfillment');
-const { isSafeAuthTemplate, validateRequestBody } = require('../utils/providerSerializer');
+const { isSafeAuthTemplate, isSafeAuthHeader, validateRequestBody } = require('../utils/providerSerializer');
 const { isEncrypted } = require('../utils/crypto');
-const { connectionFailure } = require('../utils/providerConnection');
+const { connectionFailure, parseBalance, rejectedResponse } = require('../utils/providerConnection');
+const { transportOptions, deployed } = require('../utils/outbound');
 const { supportsProviderOperation } = require('./providerAdapterRegistry');
 
 /**
@@ -19,18 +21,10 @@ function getByDotPath(obj, path) {
         if (curr === null || curr === undefined || typeof curr !== 'object') {
             return undefined;
         }
+        if (!Object.hasOwn(curr, part)) return undefined;
         curr = curr[part];
     }
     return curr;
-}
-
-function parseBalance(value) {
-    if (typeof value === 'number') return value;
-    if (typeof value !== 'string') return NaN;
-    const amount = value.trim();
-    // Only strip commas from correctly grouped amounts; never coerce blanks or booleans to zero.
-    if (!/^[+-]?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?$/.test(amount)) return NaN;
-    return Number(amount.replaceAll(',', ''));
 }
 
 /**
@@ -43,13 +37,13 @@ class UniversalAdapter extends BaseAdapter {
         if (this.metadata instanceof Map) this.metadata = Object.fromEntries(this.metadata);
     }
 
-    /** Replaces {{placeholder}} in string with value from context or instance properties */
+    // URL templates must never interpolate adapter credentials or object properties.
     _resolveTemplate(template, context = {}) {
         if (!template || typeof template !== 'string') return template;
         return template.replace(/\{\{(\w+)\}\}/g, (match, key) => {
-            if (context[key] !== undefined) return context[key];
-            if (this[key] !== undefined) return this[key];
-            return match;
+            if (!Object.hasOwn(context, key) || !['string', 'number'].includes(typeof context[key]) ||
+                /key|secret|token|password/i.test(key) || /^\.{1,2}$/.test(context[key])) throw new Error('Invalid endpoint parameter');
+            return encodeURIComponent(context[key]);
         });
     }
 
@@ -57,12 +51,12 @@ class UniversalAdapter extends BaseAdapter {
         const headers = { 'Content-Type': 'application/json' };
         const { authHeaderName, authHeaderValue } = this.metadata;
         if (authHeaderName || authHeaderValue) {
-            if (!authHeaderName || !isSafeAuthTemplate(authHeaderValue)) {
+            if (!isSafeAuthHeader(authHeaderName) || !isSafeAuthTemplate(authHeaderValue)) {
                 throw new Error('Invalid provider authentication configuration');
             }
             headers[authHeaderName] = authHeaderValue.replace(/\{\{(\w+)\}\}/, (_, key) => {
                 const credential = this[key];
-                if (typeof credential !== 'string' || !credential.trim() || isEncrypted(credential)) {
+                if (typeof credential !== 'string' || !credential.trim() || /[\r\n]/.test(credential) || isEncrypted(credential)) {
                     throw new Error('Provider credential unavailable');
                 }
                 return credential;
@@ -117,6 +111,46 @@ class UniversalAdapter extends BaseAdapter {
         return String(method).toUpperCase();
     }
 
+    _send(options, operation) {
+        if (operation === 'purchase' || operation === 'query') assertFinancialOperationsAllowed();
+        if (!['purchase', 'balance', 'variations', 'query', 'verify'].includes(operation)) throw new Error('Unknown provider operation');
+        if (!this.baseUrl) throw new Error('Missing provider origin');
+        const security = transportOptions(options.url, this.baseUrl);
+        if (operation !== 'purchase') {
+            const target = new URL(options.url);
+            const path = target.pathname.replace(/\/+$/, '').toLowerCase();
+            const diagnostic = operation === 'balance' || operation === 'variations';
+            const methods = diagnostic ? ['GET', 'POST'] : ['GET', 'POST', 'PUT', 'PATCH'];
+            if (!methods.includes(options.method) || /%|;|\/\//.test(path) ||
+                /(?:^|\/)(?:pay|buy|vend|purchase|withdraw|transfer|fund|payment|charge|payout|disburse|recharge|topup|debit|credit|order|send|subscribe)/.test(path)) {
+                throw new Error('Unsafe non-purchase endpoint');
+            }
+            if (operation === 'balance' && (!/\/(?:balances?|wallet|wallet[-_]balance|account[-_]balance|user|profile)$/.test(path) || target.search
+                || (options.method === 'POST' && /\/(?:wallet|user|profile)$/.test(path)))) {
+                throw new Error('Unsupported balance endpoint');
+            }
+            if (operation === 'variations' && !/\/(?:plans|services|(?:service-)?variations|data-plans|products|packages)$/.test(path)) {
+                throw new Error('Unsupported variations endpoint');
+            }
+            if (deployed() && operation === 'verify' && !/(?:^|[\/_-])(?:verify|validate|validation|verification|lookup)(?:[\/_-]|$)/.test(path)) {
+                throw new Error('Unsupported verification endpoint');
+            }
+            for (const [key, value] of target.searchParams) {
+                if (!/^(?:serviceID|identifier|network|category|type|request_id|reference)$/i.test(key) || !/^[\w.-]+$/.test(value)) throw new Error('Unsafe query parameter');
+            }
+            for (const [key, value] of Object.entries(this.metadata)) {
+                if (!/purchaseUrl$/i.test(key) || !value) continue;
+                const context = Object.fromEntries(Array.from(String(value).matchAll(/\{\{(\w+)\}\}/g), match => [match[1], 'placeholder']));
+                const purchase = this._resolveUrl(key, '', context);
+                if (new URL(purchase).pathname.replace(/\/+$/, '').toLowerCase() === path) throw new Error('Endpoint overlaps purchase');
+            }
+            if (diagnostic && Object.keys(options.data || {}).some(key => !/^(email|networkId|network|enabled|serviceID|currency|country|category|page|limit|userId|username)$/i.test(key))) {
+                throw new Error('Unsafe diagnostic parameters');
+            }
+        }
+        return axios({ ...options, ...security });
+    }
+
     _applyEndpointBody(options, key, payload) {
         if (!['POST', 'PUT', 'PATCH'].includes(options.method)) {
             // Only existing runtime parameters may go into the query string.
@@ -145,6 +179,7 @@ class UniversalAdapter extends BaseAdapter {
      * Generic request processor supporting category endpoint & method resolution.
      */
     async _processRequest(data, category = null) {
+        assertFinancialOperationsAllowed();
         try {
             const endpointKey = category ? `${category}PurchaseUrl` : 'purchaseUrl';
             const methodKey = category ? `${category}Method` : 'method';
@@ -179,7 +214,7 @@ class UniversalAdapter extends BaseAdapter {
                 options.params = payload;
             }
 
-            const res = await axios(options);
+            const res = await this._send(options, 'purchase');
             return this.mapResponse(res.data, category);
         } catch (err) {
             return { 
@@ -221,11 +256,9 @@ class UniversalAdapter extends BaseAdapter {
             };
             this._applyEndpointBody(options, 'balanceBody');
 
-            const res = await axios(options);
+            const res = await this._send(options, 'balance');
             const data = res.data;
-            const rejected = [data?.status, data?.success].some(value =>
-                value === false || (typeof value === 'string' && /^(false|failed|failure|error)$/i.test(value.trim())));
-            if (res.status < 200 || res.status >= 300 || rejected) {
+            if (rejectedResponse(res)) {
                 return connectionFailure(this, res, 'Balance request rejected by provider');
             }
 
@@ -239,7 +272,7 @@ class UniversalAdapter extends BaseAdapter {
             return {
                 success: true, 
                 balance,
-                raw: data
+                authenticated: this.metadata.authHeaderName ? true : null
             };
         } catch (err) {
             return connectionFailure(this, err.response, 'Balance request failed');
@@ -247,6 +280,7 @@ class UniversalAdapter extends BaseAdapter {
     }
 
     async queryTransaction(request_id) {
+        assertFinancialOperationsAllowed();
         if (!this.metadata.queryUrl) {
             return {
                 success: false,
@@ -270,7 +304,7 @@ class UniversalAdapter extends BaseAdapter {
             const payload = { [reqKey]: request_id };
             this._applyEndpointBody(options, 'queryBody', payload);
 
-            const res = await axios(options);
+            const res = await this._send(options, 'query');
             return this.mapResponse(res.data, 'query');
         } catch (err) {
             return {
@@ -288,7 +322,7 @@ class UniversalAdapter extends BaseAdapter {
      */
     async fetchVariations(serviceID) {
         try {
-            const url = this._resolveUrl('variationsUrl', `/service-variations?serviceID=${serviceID}`, { serviceID });
+            const url = this._resolveUrl('variationsUrl', '/service-variations?serviceID={{serviceID}}', { serviceID });
             const method = this._resolveMethod('variationsMethod', null, 'GET');
 
             const options = {
@@ -299,15 +333,15 @@ class UniversalAdapter extends BaseAdapter {
             };
             this._applyEndpointBody(options, 'variationsBody');
 
-            const res = await axios(options);
+            const res = await this._send(options, 'variations');
             const data = res.data;
 
             // Extract the list using safe dot-path
             const path = this.metadata.variationsPath || 'content.variations';
-            const rawList = getByDotPath(data, path) || [];
+            const rawList = getByDotPath(data, path);
 
-            if (!Array.isArray(rawList)) {
-                return { success: false, message: 'Invalid variation list format from provider' };
+            if (rejectedResponse(res) || !Array.isArray(rawList)) {
+                return connectionFailure(this, res, 'Invalid variation list format from provider');
             }
 
             // Map fields
@@ -361,7 +395,7 @@ class UniversalAdapter extends BaseAdapter {
 
             this._applyEndpointBody(options, 'verifyBody', payload);
 
-            const res = await axios(options);
+            const res = await this._send(options, 'verify');
             return this.mapResponse(res.data);
         } catch (err) {
             return {
@@ -398,7 +432,7 @@ class UniversalAdapter extends BaseAdapter {
             if (['POST', 'PUT', 'PATCH'].includes(method)) options.data = payload;
             else options.params = payload;
 
-            const res = await axios(options);
+            const res = await this._send(options, 'verify');
             return this.mapVerificationResponse(res.data);
         } catch (err) {
             return {

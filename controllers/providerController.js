@@ -4,9 +4,9 @@ const Transaction = require('../models/Transaction');
 const providerService = require('../services/provider.service');
 const { encryptSecret } = require('../utils/crypto');
 const { connectionFailure } = require('../utils/providerConnection');
+const { providerBase, transportOptions } = require('../utils/outbound');
 const {
     serializeProvider,
-    sanitizeMetadata,
     validateMetadata,
     ALLOWED_METADATA_KEYS
 } = require('../utils/providerSerializer');
@@ -21,15 +21,10 @@ function validateBaseUrl(url) {
     } catch (_) {
         throw new Error('Base URL must be a valid HTTP or HTTPS URL');
     }
-    const isLoopback = ['localhost', '127.0.0.1', '::1'].includes(parsed.hostname);
     if (parsed.username || parsed.password) {
         throw new Error('Base URL must not contain embedded credentials');
     }
-    const secureEnvironment = process.env.NODE_ENV === 'production' || process.env.NODE_ENV === 'staging';
-    if (!['http:', 'https:'].includes(parsed.protocol)
-        || (secureEnvironment && parsed.protocol !== 'https:' && !isLoopback)) {
-        throw new Error('Base URL must use HTTPS in production and staging environments');
-    }
+    providerBase(url.trim());
 }
 
 const getAllProviders = async (req, res) => {
@@ -38,7 +33,7 @@ const getAllProviders = async (req, res) => {
         const sanitized = providers.map(p => serializeProvider(p));
         res.json({ success: true, data: sanitized });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        res.status(500).json({ success: false, message: 'Could not load providers' });
     }
 };
 
@@ -52,7 +47,7 @@ const createProvider = async (req, res) => {
 
         validateBaseUrl(baseUrl);
 
-        const cleanMetadata = sanitizeMetadata(validateMetadata(metadata));
+        const cleanMetadata = validateMetadata(metadata);
 
         // Encrypt sensitive credential fields before database persistence
         const encryptedApiKey = encryptSecret(apiKey.trim());
@@ -81,7 +76,7 @@ const createProvider = async (req, res) => {
 
         res.status(201).json({ success: true, data: serializeProvider(provider) });
     } catch (error) {
-        res.status(400).json({ success: false, message: error.message });
+        res.status(400).json({ success: false, message: 'Check provider name, endpoint, credentials and metadata' });
     }
 };
 
@@ -128,6 +123,11 @@ const updateProvider = async (req, res) => {
 
         if (baseUrl) {
             validateBaseUrl(baseUrl);
+            // Do not forward a saved merchant's credentials to a replacement origin.
+            if (new URL(baseUrl).origin !== new URL(provider.baseUrl).origin &&
+                (!apiKey?.trim() || (provider.secretKey && !secretKey?.trim()) || (provider.publicKey && !publicKey?.trim()))) {
+                return res.status(409).json({ success: false, message: 'Supply credentials for the new provider origin.' });
+            }
             provider.baseUrl = baseUrl.trim();
         }
 
@@ -153,7 +153,7 @@ const updateProvider = async (req, res) => {
             const knownMetadata = Object.fromEntries(
                 Object.entries(merged).filter(([key]) => ALLOWED_METADATA_KEYS.has(key))
             );
-            provider.metadata = sanitizeMetadata(validateMetadata(knownMetadata));
+            provider.metadata = validateMetadata(knownMetadata);
             provider.markModified('metadata');
         }
 
@@ -200,7 +200,7 @@ const updateProvider = async (req, res) => {
 
         res.json({ success: true, data: serializeProvider(provider) });
     } catch (error) {
-        res.status(400).json({ success: false, message: error.message });
+        res.status(400).json({ success: false, message: 'Check provider configuration and active routing dependencies' });
     }
 };
 
@@ -245,7 +245,7 @@ const deleteProvider = async (req, res) => {
 
         res.json({ success: true, message: 'Provider deleted successfully' });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        res.status(500).json({ success: false, message: 'Could not delete provider' });
     }
 };
 
@@ -255,21 +255,11 @@ const getProviderBalance = async (req, res) => {
         const provider = await Provider.findById(id);
         if (!provider) return res.status(404).json({ success: false, message: 'Provider not found' });
 
-        const adapter = await providerService.getAdapterInstance(provider.name);
-        const result = await adapter.checkBalance();
-        
-        if (!result.success) {
-            return res.status(400).json({ success: false, message: result.message || 'Balance check failed' });
-        }
-
-        provider.balance = result.balance;
-        provider.lastBalanceCheck = new Date();
-        await provider.save();
-
-        res.json({ success: true, balance: result.balance, data: serializeProvider(provider) });
+        const result = await providerService.refreshBalance(provider);
+        const data = { ...serializeProvider(provider), balanceStatus: result.balanceStatus };
+        res.status(result.success ? 200 : 400).json({ ...result, data });
     } catch (error) {
-        console.error('Balance check error:', error);
-        res.status(500).json({ success: false, message: error.message });
+        res.status(500).json({ success: false, message: 'Could not refresh provider balance' });
     }
 };
 
@@ -283,7 +273,7 @@ const testProviderConnection = async (req, res) => {
         const provider = await Provider.findById(id);
         if (!provider) return res.status(404).json({ success: false, message: 'Provider not found' });
 
-        const adapter = await providerService.getAdapterInstance(provider.name, { providerId: id });
+        const adapter = await providerService.getAdapterInstance(provider.name, { providerId: id, allowInactive: true });
         const rawMeta = provider.metadata instanceof Map ? Object.fromEntries(provider.metadata) : (provider.metadata || {});
         const hasBalanceConfigured = provider.adapterType === 'vtpass' || provider.adapterType === 'vas2nets' || Boolean(rawMeta.balanceUrl);
         const mode = hasBalanceConfigured ? 'balance' : rawMeta.variationsUrl ? 'variations' : 'ping';
@@ -292,18 +282,17 @@ const testProviderConnection = async (req, res) => {
         try {
             if (mode === 'ping') {
                 const axios = require('axios');
-                const ping = await axios.get(provider.baseUrl, { timeout: 5000, validateStatus: () => true });
-                if (ping.status < 500) {
-                    return res.json({ success: true, mode, message: `Connection reachable (Base URL returned HTTP ${ping.status})` });
-                }
-                failure = connectionFailure(adapter, ping);
+                const origin = providerBase(provider.baseUrl).origin;
+                const ping = await axios.head(origin, { ...transportOptions(origin), timeout: 5000, validateStatus: () => true });
+                failure = connectionFailure(adapter, ping, 'Reachability only; configure a balance or variations endpoint');
             } else {
                 const result = mode === 'balance' ? await adapter.checkBalance() : await adapter.fetchVariations('test-ping');
-                if (result.success) {
+                if (result.success && (mode !== 'balance' || Number.isFinite(result.balance))) {
                     const message = mode === 'balance'
                         ? `Connection successful (Vendor balance responded: ₦${Number(result.balance).toLocaleString()})`
                         : 'Connection successful (Service variations endpoint responded)';
-                    return res.json({ success: true, mode, message });
+                    const authenticated = mode === 'balance' && (provider.adapterType !== 'universal' || !!rawMeta.authHeaderName);
+                    return res.json({ success: true, mode, message, reachable: true, authenticated: authenticated || null, functional: true });
                 }
                 failure = connectionFailure(adapter, { status: result.upstreamStatus, message: result.message });
             }

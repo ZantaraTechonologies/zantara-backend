@@ -7,6 +7,7 @@ const SECRET_KEY = process.env.FLUTTERWAVE_SECRET_KEY;
 const CLIENT_BASE_URL = (process.env.CLIENT_BASE_URL || 'http://localhost:5173').replace(/\/$/, '');
 
 async function initializePayment(email, amount, metadata = {}, reference) {
+    require('../config/stagingFinance').assertFinancialOperationsAllowed();
     if (resolveCustomerFundingEnvironment()) {
         throw new Error('Configured payments require the database-managed Flutterwave adapter');
     }

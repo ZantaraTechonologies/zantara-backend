@@ -7,6 +7,7 @@ const requireOnboardingComplete = require('../middlewares/requireOnboardingCompl
 
 // POST /api/flutterwave/initialize — initiates customer wallet-funding payment
 // (guarded financial action: legal acceptance required before funding initiation).
-router.post('/initialize', verifyJWT, requireOnboardingComplete, requireLegalCompliance, payment);
+const { requireFinancialOperations } = require('../config/stagingFinance');
+router.post('/initialize', verifyJWT, requireOnboardingComplete, requireFinancialOperations, requireLegalCompliance, payment);
 
 module.exports = router;

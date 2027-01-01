@@ -1,6 +1,8 @@
 // utils/paystack.js
-const axios = require('axios');
+const axios = require('./outbound').nativeClient('paystack');
 const { assertGatewayCredentials } = require('./paymentGatewayEligibility');
+const { assertFinancialOperationsAllowed } = require('../config/stagingFinance');
+const { operationalView } = require('./credentialDisplay');
 require('dotenv').config();
 
 const CLIENT_BASE_URL =
@@ -43,6 +45,7 @@ async function initializePayment(
     reference,
     channels = ['card', 'ussd', 'bank_transfer']
 ) {
+    assertFinancialOperationsAllowed();
     if (!email) throw new Error('initializePayment: email is required');
     const kobo = Math.round(Number(amount) * 100);
     if (!kobo || kobo < 1) throw new Error('initializePayment: invalid amount');
@@ -88,29 +91,35 @@ async function initializePayment(
 
 async function getPaystackBalance() {
     try {
+        if (String(process.env.NODE_ENV).trim().toLowerCase() === 'staging' &&
+            require('./paymentGatewayEligibility').resolveCustomerFundingEnvironment() !== 'test') {
+            return { success: false, balance: null, status: 'restricted_in_staging' };
+        }
         const { baseUrl, config } = await requestConfig();
-        const { data } = await axios.get(`${baseUrl}/balance`, config);
+        const { data, status } = await axios.get(`${baseUrl}/balance`, config);
         
-        if (data?.status && Array.isArray(data.data)) {
+        if ((!status || status === 200) && data?.status === true && Array.isArray(data.data)) {
             // Paystack returns an array of balances for different currencies
             const ngnBalance = data.data.find(b => b.currency === 'NGN');
-            return {
+            if (Number.isSafeInteger(ngnBalance?.balance)) return {
                 success: true,
-                balance: ngnBalance ? ngnBalance.balance / 100 : 0, // Convert Kobo to Naira
+                balance: ngnBalance.balance / 100,
                 currency: 'NGN'
             };
         }
-        return { success: false, balance: 0, message: data?.message || 'Failed to fetch balance' };
+        return { success: false, balance: null, message: 'Paystack NGN balance unavailable' };
     } catch (err) {
         return {
             success: false,
-            balance: 0,
-            message: err?.response?.data?.message || err.message || 'Paystack balance error'
+            balance: null,
+            message: err.code === 'PAYMENT_GATEWAY_RUNTIME_ENVIRONMENT_MISMATCH'
+                ? 'Check the payment environment' : 'Paystack NGN balance unavailable'
         };
     }
 }
 
 async function createTransferRecipient(name, accountNumber, bankCode) {
+    assertFinancialOperationsAllowed();
     const body = {
         type: "nuban",
         name: name,
@@ -130,6 +139,7 @@ async function createTransferRecipient(name, accountNumber, bankCode) {
 }
 
 async function initiateTransfer(amount, recipientCode, reference, reason = "Withdrawal from Zantara") {
+    assertFinancialOperationsAllowed();
     const body = {
         source: "balance",
         amount: Math.round(Number(amount) * 100), // Kobo
@@ -153,11 +163,11 @@ async function getBanks() {
         const { baseUrl, config } = await requestConfig();
         const { data } = await axios.get(`${baseUrl}/bank?country=nigeria`, config);
         if (data?.status) {
-            return data.data; // Array of banks
+            return operationalView(data.data);
         }
-        throw new Error(data?.message || 'Failed to fetch banks');
+        throw new Error('Failed to fetch banks');
     } catch (err) {
-        throw new Error(err?.response?.data?.message || err.message);
+        throw new Error('Bank directory unavailable');
     }
 }
 
@@ -169,11 +179,11 @@ async function resolveAccount(accountNumber, bankCode) {
             ...config
         });
         if (data?.status) {
-            return data.data; // { account_number, account_name, bank_id }
+            return operationalView(data.data);
         }
-        throw new Error(data?.message || 'Failed to resolve account');
+        throw new Error('Failed to resolve account');
     } catch (err) {
-        throw new Error(err?.response?.data?.message || err.message);
+        throw new Error('Unable to verify this account. Check the bank and account number.');
     }
 }
 

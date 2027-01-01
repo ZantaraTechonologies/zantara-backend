@@ -1,4 +1,6 @@
-const { decryptSecret } = require('./crypto');
+const { decryptSecretStrict } = require('./crypto');
+const { deployed, destination } = require('./outbound');
+const { safeBaseUrl, safeLiteral, containsCredential } = require('./credentialDisplay');
 
 /**
  * List of metadata key patterns that must never contain raw secrets.
@@ -121,6 +123,9 @@ const SAFE_DOT_PATH_REGEX = /^[a-zA-Z0-9_]+(\.[a-zA-Z0-9_]+)*$/;
 
 const isSafeAuthTemplate = value => typeof value === 'string'
     && (value === 'Token {{apiKey}}' || SAFE_AUTH_TEMPLATE_REGEX.test(value));
+const isSafeAuthHeader = name => typeof name === 'string'
+    && /^(?:authorization|(?:x-)?[a-z0-9-]{0,40}(?:api[-_]?key|auth|token|access-key))$/i.test(name)
+    && !/^(?:proxy-|x-forwarded-|x-http-)/i.test(name);
 
 /**
  * Checks whether a metadata key is forbidden from storing raw sensitive data directly.
@@ -148,7 +153,7 @@ function validateRequestBody(key, body) {
             throw new Error(`${key} contains an unsafe or credential-related field`);
         }
         if (typeof value === 'string') {
-            if (value.length > 512 || /[\x00-\x1f\x7f{}]|\b(?:bearer|basic|token)\s+|enc:v1:|\bsk_(?:live|test)_/i.test(value)) {
+            if (value.length > 512 || !safeLiteral(value) || /[{}]/.test(value)) {
                 throw new Error(`${key} requires short, non-secret literal values`);
             }
         } else if (typeof value !== 'boolean' && !Number.isFinite(value)) {
@@ -206,6 +211,7 @@ function validateMetadata(metadataObj) {
                 throw new Error(`Endpoint URL for '${key}' must be a string`);
             }
             const trimmed = val.trim();
+            if (/^\/\/|[\\#\s]|\{\{(?:apiKey|secretKey|publicKey|config)\}\}/i.test(trimmed)) throw new Error('Unsafe endpoint URL');
             const isRelative = trimmed.startsWith('/');
             if (!isRelative) {
                 let parsed;
@@ -214,21 +220,25 @@ function validateMetadata(metadataObj) {
                 } catch (_) {
                     throw new Error(`Endpoint '${key}' must be a relative path or a valid URL`);
                 }
-                const isLoopback = ['localhost', '127.0.0.1', '::1'].includes(parsed.hostname);
                 if (parsed.username || parsed.password) {
                     throw new Error(`Endpoint '${key}' must not contain embedded credentials`);
                 }
-                const secureEnvironment = process.env.NODE_ENV === 'production'
-                    || process.env.NODE_ENV === 'staging';
                 if (!['http:', 'https:'].includes(parsed.protocol)
-                    || (secureEnvironment && parsed.protocol !== 'https:' && !isLoopback)) {
+                    || (deployed() && parsed.protocol !== 'https:')) {
                     throw new Error(`Endpoint '${key}' must be a relative path or an HTTPS URL in production or staging`);
                 }
+                destination(trimmed);
+            }
+            const endpoint = new URL(trimmed, 'https://provider.example');
+            for (const [name, value] of endpoint.searchParams) {
+                if (!/^(?:serviceID|identifier|request_id|reference|network|type|category)$/i.test(name)
+                    || !/^\{\{\w+\}\}$/.test(value)) throw new Error('Only runtime endpoint parameters are supported');
             }
             validated[key] = trimmed;
             continue;
         }
 
+        if (key === 'authHeaderName' && !isSafeAuthHeader(val)) throw new Error('Unsupported authentication header');
         // 3. Auth Header Value Template validation
         if (key === 'authHeaderValue') {
             if (typeof val !== 'string') {
@@ -266,7 +276,8 @@ function validateMetadata(metadataObj) {
             const cleanMap = {};
             const destinations = new Set();
             for (const [k, v] of Object.entries(val)) {
-                if (typeof k !== 'string' || typeof v !== 'string' || !k.trim() || !v.trim()) {
+                if (typeof v !== 'string' || ![k, v].every(field => /^[\w.-]{1,80}$/.test(field.trim())
+                    && !Object.hasOwn(Object.prototype, field.trim()) && !isForbiddenMetadataKey(field.replace(/[-_]/g, '')) && safeLiteral(field))) {
                     throw new Error(`Invalid mapping in '${key}': both key and value must be non-empty strings`);
                 }
                 const destination = v.trim();
@@ -295,6 +306,7 @@ function validateMetadata(metadataObj) {
 
         // 6. Success Value
         if (key.endsWith('Value')) {
+            if (!['string', 'number', 'boolean'].includes(typeof val) || !safeLiteral(String(val))) throw new Error('Invalid mapping value');
             validated[key] = typeof val === 'string' ? val.trim() : String(val);
             continue;
         }
@@ -326,10 +338,9 @@ function validateMetadata(metadataObj) {
 }
 
 /**
- * Sanitizes metadata object for response and persistence.
- * Prevents direct storing of secret values in prohibited metadata keys.
+ * Public projection only. Never persist a display-filtered copy over the config.
  */
-function sanitizeMetadata(metadataObj) {
+function sanitizeMetadata(metadataObj, credentials = []) {
     if (!metadataObj) return {};
 
     const plain = metadataObj instanceof Map ? Object.fromEntries(metadataObj) : { ...metadataObj };
@@ -337,34 +348,16 @@ function sanitizeMetadata(metadataObj) {
 
     for (const [key, val] of Object.entries(plain)) {
         if (!ALLOWED_METADATA_KEYS.has(key)) continue;
-        if (REQUEST_BODY_KEYS.has(key)) {
-            try {
-                cleaned[key] = validateRequestBody(key, val);
-            } catch {
-                // Discard the whole unsafe body, including on legacy records.
-            }
-            continue;
-        }
-        if (key.endsWith('Url') && typeof val === 'string' && !val.startsWith('/')) {
-            try {
-                const parsed = new URL(val);
-                if (parsed.username || parsed.password) continue;
-            } catch (_) {
-                continue;
-            }
-        }
-        if (key === 'authHeaderValue'
-            && !isSafeAuthTemplate(val)) {
-            continue;
-        }
-        // If metadata key is secret-oriented, omit unless it is a generic template string (e.g. {{apiKey}})
-        if (isForbiddenMetadataKey(key)) {
-            // If value is a simple plaintext secret, omit it
-            if (typeof val === 'string' && !val.includes('{{')) {
-                continue; // Strip direct secret value stored under forbidden key
-            }
-        }
-        cleaned[key] = val;
+        try {
+            const field = validateMetadata({ [key]: val })[key];
+            if (field === undefined || containsCredential(field, credentials)) continue;
+            if (key !== 'authHeaderValue' && !key.endsWith('Url') && !safeLiteral(JSON.stringify(field))) continue;
+            if (key.endsWith('Url') && !safeLiteral(decodeURIComponent(field.split('?')[0]))) continue;
+            if (key !== 'authHeaderValue' && key.endsWith('Value') && !/^[\w .:-]{1,64}$/.test(field)) continue;
+            if (REQUEST_BODY_KEYS.has(key) && Object.keys(field).some(name =>
+                !/^(email|networkId|network|enabled|serviceID|currency|country|category|page|limit|userId|username|ref|channel|region|customer|type|identifier|request_id)$/i.test(name))) continue;
+            cleaned[key] = field;
+        } catch { /* Omit malformed legacy fields without exposing the invalid value. */ }
     }
 
     return cleaned;
@@ -380,8 +373,9 @@ function serializeProvider(provider) {
     const doc = typeof provider.toObject === 'function' ? provider.toObject() : { ...provider };
 
     // Decrypt apiKey temporarily strictly to generate the safe masked string
-    const rawApiKey = doc.apiKey ? decryptSecret(doc.apiKey) : '';
-    let apiKeyMasked = 'Not Configured';
+    const rawApiKey = decryptSecretStrict(doc.apiKey);
+    const rawSecret = decryptSecretStrict(doc.secretKey);
+    let apiKeyMasked = doc.apiKey ? 'Unavailable' : 'Not Configured';
 
     if (rawApiKey) {
         if (rawApiKey.length > 4) {
@@ -391,29 +385,27 @@ function serializeProvider(provider) {
         }
     }
 
-    const sanitizedMeta = sanitizeMetadata(doc.metadata);
-    let safeBaseUrl = doc.baseUrl;
-    try {
-        const parsedBaseUrl = new URL(doc.baseUrl);
-        if (parsedBaseUrl.username || parsedBaseUrl.password) {
-            parsedBaseUrl.username = '';
-            parsedBaseUrl.password = '';
-            safeBaseUrl = parsedBaseUrl.toString().replace(/\/$/, '');
-        }
-    } catch (_) {}
+    const metadata = doc.metadata instanceof Map ? Object.fromEntries(doc.metadata) : doc.metadata;
+    const credentials = [doc.apiKey, rawApiKey, doc.secretKey, rawSecret, metadata?.password,
+        typeof metadata?.authHeaderValue === 'string' && metadata.authHeaderValue.includes('{{publicKey}}') && doc.publicKey];
+    const sanitizedMeta = sanitizeMetadata(doc.metadata, credentials);
+    const measured = doc.lastBalanceCheck && Number.isFinite(doc.balance);
 
     return {
         _id: doc._id,
         name: doc.name,
         adapterType: doc.adapterType || 'vtpass',
-        baseUrl: safeBaseUrl,
-        publicKey: doc.publicKey || '',
+        baseUrl: safeBaseUrl(doc.baseUrl, credentials),
+        publicKey: safeLiteral(doc.publicKey) && !containsCredential(doc.publicKey, credentials) ? doc.publicKey : '',
         status: doc.status || 'active',
-        balance: doc.balance || 0,
+        balance: measured ? doc.balance : null,
+        balanceStatus: measured ? 'stale' : 'unavailable',
         lastBalanceCheck: doc.lastBalanceCheck || null,
         apiKeyConfigured: Boolean(doc.apiKey),
+        apiKeyValid: Boolean(rawApiKey?.trim()),
         apiKeyMasked,
         secretKeyConfigured: Boolean(doc.secretKey),
+        secretKeyValid: Boolean(rawSecret?.trim()),
         metadata: sanitizedMeta,
         createdAt: doc.createdAt,
         updatedAt: doc.updatedAt
@@ -429,5 +421,6 @@ module.exports = {
     ALLOWED_METADATA_KEYS,
     ALLOWED_HTTP_METHODS,
     APPROVED_AUTH_PLACEHOLDERS,
-    isSafeAuthTemplate
+    isSafeAuthTemplate,
+    isSafeAuthHeader
 };

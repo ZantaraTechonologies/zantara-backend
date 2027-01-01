@@ -1,9 +1,11 @@
 const cron = require('node-cron')
+const { financialOperationsRestricted } = require('../config/stagingFinance')
 const paymentGatewayService = require('../services/paymentGateway.service')
 const notificationService = require('../services/notification.service')
 const virtualAccountService = require('../services/virtualAccount.service')
 
 async function runRecoverySweep () {
+    if (financialOperationsRestricted()) return
     // VTU purchases are never resubmitted automatically. Ambiguous fulfillment
     // remains pending until an idempotent provider requery resolves it.
 
@@ -46,6 +48,7 @@ async function runRecoverySweep () {
 }
 
 function startTransactionRetryCron () {
+    if (financialOperationsRestricted()) return
     return cron.schedule('*/5 * * * *', runRecoverySweep, { noOverlap: true })
 }
 

@@ -1,6 +1,7 @@
 'use strict'
 
 const mongoose = require('mongoose')
+const { assertFinancialOperationsAllowed } = require('../config/stagingFinance')
 const crypto = require('crypto')
 const PaymentGateway = require('../models/PaymentGateway')
 const TransactionStatus = require('../models/TransactionStatus')
@@ -424,6 +425,7 @@ class PaymentGatewayService {
     metadata = {},
     isDirectTransfer = false
   }) {
+    assertFinancialOperationsAllowed()
     let parsedAmount
     try {
       parsedAmount = parseInvestmentMoney(amount, { label: 'Funding amount' })
@@ -1101,6 +1103,7 @@ class PaymentGatewayService {
   }
 
   async _markReconciliationRequired (transactionStatus, error) {
+    assertFinancialOperationsAllowed()
     if (!transactionStatus || transactionStatus.status === 'failed') return
     const result = error.gatewayPaymentResult || {}
     const confirmedAmount =
@@ -1135,6 +1138,7 @@ class PaymentGatewayService {
     source = 'webhook',
     verificationLeaseToken = null
   }) {
+    assertFinancialOperationsAllowed()
     if (!transactionStatus)
       throw new Error('[Funding Safety] TransactionStatus record is required')
     this._assertSettlementEnvironment(transactionStatus)
@@ -1430,6 +1434,7 @@ class PaymentGatewayService {
     gatewayPaymentResult = null,
     actorNote = ''
   }) {
+    assertFinancialOperationsAllowed()
     if (!refId || !claimToken)
       throw new Error('Settlement reference and claim token are required')
     const session = await mongoose.startSession()
@@ -1697,6 +1702,7 @@ class PaymentGatewayService {
     claimToken = null,
     automatedRecovery = false
   }) {
+    assertFinancialOperationsAllowed()
     if (!refId) throw new Error('Reference is required for settlement')
     if (claimToken) {
       return this._settleOwnedClaim({
@@ -1772,6 +1778,7 @@ class PaymentGatewayService {
   }
 
   async recoverStrandedSettlements ({ dryRun = false } = {}) {
+    assertFinancialOperationsAllowed()
     const now = new Date()
     const stranded = await TransactionStatus.find({
       status: { $in: ['processing', 'settlement_pending'] },
@@ -2051,6 +2058,7 @@ class PaymentGatewayService {
     ipAddress,
     userAgent
   }) {
+    assertFinancialOperationsAllowed()
     if (!gatewayId || !reference || !adminId) {
       throw this._gatewayTestRecoveryError(
         'Gateway, reference, and SuperAdmin identity are required.',
@@ -2407,6 +2415,7 @@ class PaymentGatewayService {
   // ─────────────────────────────────────────────────────────
 
   async _claimGatewayTestVerificationLease (transaction) {
+    assertFinancialOperationsAllowed()
     if (transaction?.type !== 'gateway_test' || transaction.status !== 'pending') {
       return null
     }
@@ -2471,6 +2480,7 @@ class PaymentGatewayService {
    * Verifies payment via transaction reference (used by client return redirect and manual requery).
    */
   async verifyFunding (reference, { verificationLeaseToken = null } = {}) {
+    assertFinancialOperationsAllowed()
     if (!reference) {
       return { status: 'not_found', message: 'Reference is required' }
     }
@@ -2624,6 +2634,7 @@ class PaymentGatewayService {
    * terminal states and are safely deduplicated.
    */
   async _claimWebhookEvent ({ providerCode, normalized, payload }) {
+    assertFinancialOperationsAllowed()
     const identity = { provider: providerCode, eventId: normalized.eventId }
     const now = new Date()
     const processingExpiresAt = new Date(
@@ -2822,6 +2833,7 @@ class PaymentGatewayService {
     normalized,
     webhookEvent
   }) {
+    assertFinancialOperationsAllowed()
     try {
       const webhookDva = normalized.dedicatedNuban || {}
       const reference = String(normalized.raw?.reference || '')
@@ -3039,6 +3051,7 @@ class PaymentGatewayService {
    * Routes and processes incoming webhooks for a specific gateway.
    */
   async routeWebhook (providerCode, req) {
+    assertFinancialOperationsAllowed()
     let gateway = await this.getGateway(providerCode)
     let adapter = null
     let payload

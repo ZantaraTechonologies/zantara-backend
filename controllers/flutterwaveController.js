@@ -20,7 +20,7 @@ const payment = async (req, res) => {
                 reference: err.reference,
             });
         }
-        res.status(500).json({ error: 'Flutterwave error: ' + err.message });
+        res.status(500).json({ error: 'Flutterwave initialization unavailable' });
     }
 };
 
@@ -29,7 +29,7 @@ const webhook = async (req, res) => {
         const result = await paymentGatewayService.routeWebhook('flutterwave', req);
         return res.status(result.status || 200).send(result.message || 'OK');
     } catch (e) {
-        console.error('Flutterwave webhook error:', e);
+        console.error('Flutterwave webhook processing failed');
         return res.sendStatus(500);
     }
 };

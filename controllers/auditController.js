@@ -1,4 +1,5 @@
 const AuditLog = require('../models/AuditLog');
+const { operationalView } = require('../utils/credentialDisplay');
 
 exports.getAuditLogs = async (req, res) => {
     try {
@@ -21,7 +22,7 @@ exports.getAuditLogs = async (req, res) => {
 
         res.json({ 
             success: true, 
-            data: logs,
+            data: operationalView(logs),
             pagination: {
                 total,
                 page: Number(page),
@@ -29,7 +30,7 @@ exports.getAuditLogs = async (req, res) => {
             }
         });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        res.status(500).json({ success: false, message: 'Unable to retrieve audit logs' });
     }
 };
 

@@ -37,6 +37,14 @@ function hasExactMonnifyEligibility (gateway) {
   const checkout = metadata.checkoutValidation
   if (!eligibility || typeof eligibility !== 'object') return false
   if (!checkout || typeof checkout !== 'object') return false
+  // Checkout expiry gates approval, not the lifetime of an approved merchant.
+  // When timestamps exist, the approval must have occurred inside that window.
+  if (checkout.expiresAt != null) {
+    const expires = new Date(checkout.expiresAt).getTime()
+    const verified = new Date(eligibility.verifiedAt || checkout.verifiedAt || '').getTime()
+    if (!Number.isFinite(verified) || !Number.isFinite(expires) || verified >= expires) return false
+  }
+  if (eligibility.expiresAt != null && !(new Date(eligibility.expiresAt).getTime() > Date.now())) return false
   const gatewayId = String(gateway._id || gateway.gatewayId || '')
   const version = configurationVersion(gateway)
   const providerTransactionId = String(eligibility.providerTransactionId || '')
@@ -162,6 +170,7 @@ function assertGatewayCredentials (gateway, { allowSandbox = false } = {}) {
   if (typeof secretKey !== 'string' || !secretKey.trim() ||
       isEncrypted(secretKey) || isEncrypted(gateway.webhookSecret)) reject()
   if (adapter === 'paystack') {
+    if (base && !['https://api.paystack.co', 'https://api.paystack.com'].includes(base)) reject()
     if (!secretKey.startsWith(`sk_${environment}_`) ||
         !publicKey?.startsWith(`pk_${environment}_`)) reject()
   } else if (adapter === 'monnify') {

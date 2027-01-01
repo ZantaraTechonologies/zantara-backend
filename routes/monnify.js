@@ -6,9 +6,10 @@ const requireLegalCompliance = require('../middlewares/requireLegalCompliance');
 const requireOnboardingComplete = require('../middlewares/requireOnboardingComplete');
 
 // POST /api/monnify/initialize
-router.post('/initialize', verifyJWT, requireOnboardingComplete, requireLegalCompliance, payment);
+const { requireFinancialOperations } = require('../config/stagingFinance');
+router.post('/initialize', verifyJWT, requireOnboardingComplete, requireFinancialOperations, requireLegalCompliance, payment);
 
 // POST /api/monnify/generate-virtual-accounts
-router.post('/generate-virtual-accounts', verifyJWT, requireOnboardingComplete, requireLegalCompliance, generateVirtualAccounts);
+router.post('/generate-virtual-accounts', verifyJWT, requireOnboardingComplete, requireFinancialOperations, requireLegalCompliance, generateVirtualAccounts);
 
 module.exports = router;

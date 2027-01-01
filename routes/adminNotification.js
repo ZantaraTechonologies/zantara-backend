@@ -19,7 +19,7 @@ router.delete('/broadcast/:id', deleteBroadcast);
 router.post('/broadcast/:id/toggle', toggleBroadcastStatus);
 
 // Diagnostics & Testing
-router.get('/diagnostics', getNotificationDiagnostics);
-router.post('/test', sendTestNotification);
+router.get('/diagnostics', checkRoles('superAdmin'), getNotificationDiagnostics);
+router.post('/test', checkRoles('superAdmin'), sendTestNotification);
 
 module.exports = router;

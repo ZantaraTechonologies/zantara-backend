@@ -1,20 +1,21 @@
-// Provider errors can echo the request. Never forward Axios errors, headers,
-// configuration, or a serialised response body to the admin client.
-function safeMessage(value, adapter) {
-    if (typeof value !== 'string' || value.length > 4096 || /[<>{}]/.test(value)) return '';
+// Only translate known reasons. An upstream may echo arbitrary request data.
+function safeMessage(value) {
+    if (typeof value !== 'string') return '';
+    return ['Wallet unavailable', 'Unknown account', 'Access denied', 'Invalid credentials',
+        'Provider returned a missing or invalid balance', 'Balance request rejected by provider']
+        .find(reason => value.toLowerCase().startsWith(reason.toLowerCase()));
+}
 
-    let text = value;
-    const credentials = [adapter.apiKey, adapter.secretKey, adapter.publicKey,
-        adapter.auth?.username, adapter.auth?.password];
-    for (const key of credentials.filter(key => typeof key === 'string' && key).sort((a, b) => b.length - a.length)) {
-        text = text.replaceAll(encodeURIComponent(key), '[redacted]').replaceAll(key, '[redacted]');
-    }
-    return text.replace(/[\x00-\x1f\x7f]/g, ' ')
-        .replace(/https?:\/\/\S+/gi, '[URL]')
-        .replace(/\S+@\S+/g, '[email]')
-        .replace(/\b(?:Bearer|Basic|Token)\s+\S+/gi, '[redacted]')
-        .replace(/\b(?:authorization|(?:x-)?api[-_ ]?key|secret[-_ ]?key|public[-_ ]?key|password|token)\s*[:=]\s*\S+/gi, '[redacted]')
-        .replace(/\s+/g, ' ').trim().slice(0, 240);
+function parseBalance(value) {
+    if (typeof value === 'number') return value;
+    if (typeof value !== 'string' || !/^[+-]?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?$/.test(value.trim())) return NaN;
+    return Number(value.replaceAll(',', ''));
+}
+
+function rejectedResponse({ status, data }) {
+    return (status != null && (status < 200 || status >= 300)) || !data ||
+        /^[45]\d\d$/.test(String(data.code)) || [data.status, data.success, data.requestSuccessful].some(value =>
+            value === false || value === 0 || /^(?:false|failed|failure|error|denied|unauthorized|forbidden|rejected|[45]\d\d)$/i.test(String(value).trim()));
 }
 
 function connectionFailure(adapter, { status, data, message } = {}, fallback = 'Provider request failed') {
@@ -24,8 +25,11 @@ function connectionFailure(adapter, { status, data, message } = {}, fallback = '
     return {
         success: false,
         ...(Number.isInteger(status) && status >= 100 && status <= 599 ? { upstreamStatus: status } : {}),
-        message: safeMessage(detail, adapter) || fallback
+        reachable: Number.isInteger(status) ? true : null,
+        authenticated: [401, 403].includes(status) ? false : null,
+        functional: false,
+        message: [401, 403].includes(status) ? 'Authentication or access denied' : safeMessage(detail) || fallback
     };
 }
 
-module.exports = { connectionFailure };
+module.exports = { connectionFailure, parseBalance, rejectedResponse };

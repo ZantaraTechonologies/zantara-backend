@@ -31,7 +31,7 @@ const provisionVirtualAccount = async (req, res) => {
         return res.status(status).json({
             success: false,
             code: error.code || 'VIRTUAL_ACCOUNT_PROVISIONING_FAILED',
-            message: error.message,
+            message: error.httpStatus && !error.response ? error.message : 'Virtual-account provisioning unavailable',
             ...(['PAYSTACK_DVA_CONSENT_REQUIRED', 'MONNIFY_VIRTUAL_ACCOUNT_CONSENT_REQUIRED', 'VIRTUAL_ACCOUNT_CONSENT_VERSION_INVALID'].includes(error.code)
                 ? { data: { consent: virtualAccountService._consentRequirement(String(req.params.provider || '').toLowerCase()) } }
                 : {})

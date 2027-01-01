@@ -1,6 +1,7 @@
-const axios = require('axios');
+const axios = require('../../utils/outbound').nativeClient('paystack');
 const crypto = require('crypto');
 const BasePaymentAdapter = require('./base-payment.adapter');
+const { assertFinancialOperationsAllowed } = require('../../config/stagingFinance');
 const {
     normalizePaystackDvaError,
     providerDeclaredPaystackError
@@ -105,6 +106,7 @@ class PaystackAdapter extends BasePaymentAdapter {
     }
 
     async createCustomer({ email, firstName, lastName, phone }) {
+        assertFinancialOperationsAllowed();
         if (!email || !firstName || !lastName || !phone) {
             const error = new Error('Paystack customer requires email, first name, last name, and phone');
             error.code = 'PAYSTACK_CUSTOMER_DATA_INVALID';
@@ -153,6 +155,7 @@ class PaystackAdapter extends BasePaymentAdapter {
     }
 
     async createDedicatedVirtualAccount({ customer, preferredBank, firstName, lastName, phone }) {
+        assertFinancialOperationsAllowed();
         if (!customer) {
             const error = new Error('Paystack customer ID or code is required for DVA creation');
             error.code = 'PAYSTACK_CUSTOMER_IDENTIFIER_REQUIRED';
@@ -200,6 +203,7 @@ class PaystackAdapter extends BasePaymentAdapter {
     }
 
     async assignDedicatedVirtualAccount({ email, firstName, lastName, phone, preferredBank, country = 'NG', accountNumber, bvn, bankCode }) {
+        assertFinancialOperationsAllowed();
         if (!email || !firstName || !lastName || !phone || !preferredBank || !country) {
             const error = new Error('Paystack DVA assignment requires email, first name, last name, phone, preferred bank, and country');
             error.code = 'PAYSTACK_CUSTOMER_DATA_INVALID';
@@ -275,6 +279,7 @@ class PaystackAdapter extends BasePaymentAdapter {
     }
 
     async initializePayment({ user, amount, channel, channels, reference, callbackUrl, metadata = {}, isDirectTransfer = false }) {
+        assertFinancialOperationsAllowed();
         if (!user || !user.email) throw this._definitiveInitializationError('PaystackAdapter: customer email is required');
         const kobo = Math.round(Number(amount) * 100);
         if (!kobo || kobo < 1) throw this._definitiveInitializationError('PaystackAdapter: invalid amount');
@@ -347,6 +352,7 @@ class PaystackAdapter extends BasePaymentAdapter {
     }
 
     async verifyPayment(reference) {
+        assertFinancialOperationsAllowed();
         if (!reference) throw new Error('PaystackAdapter: reference is required for verification');
 
         const headers = {
@@ -530,21 +536,22 @@ class PaystackAdapter extends BasePaymentAdapter {
 
     async testConnection() {
         try {
+            this._assertDiagnosticContext('paystack');
             const response = await axios.get(`${this.baseUrl}/balance`, {
                 headers: { Authorization: `Bearer ${this.secretKey}` },
                 timeout: 10000
             });
-            if (response.data && response.data.status) {
+            if ((!response.status || response.status === 200) && response.data?.status === true) {
                 const ngn = Array.isArray(response.data.data) ? response.data.data.find(b => b.currency === 'NGN') : null;
-                return {
+                if (Number.isSafeInteger(ngn?.balance)) return {
                     success: true,
                     message: 'Connected to Paystack successfully',
-                    balance: ngn ? ngn.balance / 100 : 0
+                    balance: ngn.balance / 100
                 };
             }
-            return { success: false, message: response.data?.message || 'Paystack balance check failed' };
+            return { success: false, message: 'Paystack balance check failed', upstreamStatus: response.status };
         } catch (err) {
-            return { success: false, message: err.response?.data?.message || err.message };
+            return { success: false, message: 'Paystack balance check failed', upstreamStatus: err.response?.status };
         }
     }
 }

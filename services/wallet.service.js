@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const { assertFinancialOperationsAllowed } = require('../config/stagingFinance');
 const Wallet = require('../models/Wallet');
 const WalletLedger = require('../models/WalletLedger');
 
@@ -7,6 +8,7 @@ class WalletService {
      * Credit a user's wallet and record a ledger entry.
      */
     static async credit(userId, amount, reference, source, transactionId = null, existingSession = null, options = {}) {
+        assertFinancialOperationsAllowed();
         if (typeof amount !== 'number' || !Number.isFinite(amount) || amount <= 0) {
             throw new Error('Amount must be a finite number greater than zero');
         }
@@ -52,6 +54,7 @@ class WalletService {
      * Debit a user's wallet and record a ledger entry.
      */
     static async debit(userId, amount, reference, source, transactionId = null, existingSession = null) {
+        assertFinancialOperationsAllowed();
         if (typeof amount !== 'number' || !Number.isFinite(amount) || amount <= 0) {
             throw new Error('Amount must be a finite number greater than zero');
         }
@@ -98,6 +101,7 @@ class WalletService {
      * Freeze an amount in user's wallet.
      */
     static async freeze(userId, amount, reference, source, existingSession = null) {
+        assertFinancialOperationsAllowed();
         if (!Number.isFinite(amount) || amount <= 0) throw new Error('Amount must be greater than zero');
 
         const session = existingSession || await mongoose.startSession();
@@ -140,6 +144,7 @@ class WalletService {
      * Unfreeze an amount and return to balance.
      */
     static async unfreeze(userId, amount, reference, source, existingSession = null) {
+        assertFinancialOperationsAllowed();
         if (!Number.isFinite(amount) || amount <= 0) throw new Error('Amount must be greater than zero');
 
         const session = existingSession || await mongoose.startSession();

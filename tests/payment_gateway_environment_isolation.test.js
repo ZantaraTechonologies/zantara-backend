@@ -214,6 +214,7 @@ test('staging derives its payment environment from require-live mode', t => {
 
 function testStaging (t) {
   withEnvironmentValues(t, {
+    STAGING_FINANCIAL_OPERATIONS_ENABLED: 'true',
     NODE_ENV: 'staging', PAYMENT_GATEWAY_REQUIRE_LIVE: 'false',
     PAYMENT_GATEWAY_ENVIRONMENT: undefined,
     PROVIDER_CREDENTIAL_ENCRYPTION_KEY: 'cd'.repeat(32),

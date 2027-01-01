@@ -21,6 +21,7 @@ const settingsService = require('../services/settings.service');
  * @param {ClientSession} [session=null] - Mongoose session for atomicity
  */
 const processLifetimeCommission = async (userId, amount, parentTransactionObjectId, parentTransactionStringId, session = null) => {
+    require('../config/stagingFinance').assertFinancialOperationsAllowed();
     try {
         console.log("!!! ENTERED processLifetimeCommission !!!");
         // 1. Get User and verify referrer

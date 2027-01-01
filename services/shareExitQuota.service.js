@@ -1,4 +1,5 @@
 const User = require('../models/User');
+const { assertFinancialOperationsAllowed } = require('../config/stagingFinance');
 const ShareExitQuota = require('../models/ShareExitQuota');
 
 const getQuotaPeriod = (now = new Date()) => {
@@ -22,6 +23,7 @@ const integrityError = () => Object.assign(
 );
 
 const reserve = async ({ session, percentage, now = new Date() }) => {
+    assertFinancialOperationsAllowed();
     const { periodKey, periodStart, periodEnd } = getQuotaPeriod(now);
     const shareholderCount = await User.countDocuments({ isShareholder: true }).session(session);
     const percentageBasisPoints = Math.round(percentage * 100);
@@ -63,6 +65,7 @@ const assertReserved = async ({ periodKey, session }) => {
 };
 
 const release = async ({ periodKey, session }) => {
+    assertFinancialOperationsAllowed();
     const quota = await ShareExitQuota.findOneAndUpdate(
         { _id: periodKey, used: { $gte: 1 } },
         { $inc: { used: -1, revision: 1 } },

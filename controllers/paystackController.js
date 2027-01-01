@@ -46,7 +46,7 @@ const payment = async (req, res) => {
             reference: init.reference,
         });
     } catch (err) {
-        console.error('Paystack Error:', err.response?.data || err.message);
+        console.error('Paystack initialization failed');
 
         if (err.code === 'PUBLIC_SHAREHOLDING_HOLD') {
             return res.status(503).json({
@@ -75,7 +75,7 @@ const payment = async (req, res) => {
             });
         }
 
-        res.status(500).json({ error: 'Paystack error: ' + (err.response?.data?.message || err.message) });
+        res.status(500).json({ error: 'Paystack initialization unavailable' });
     }
 };
 
@@ -103,7 +103,7 @@ const verifyTransaction = async (req, res) => {
         if (err.code === 'PUBLIC_SHAREHOLDING_HOLD') {
             return res.status(503).json({ success: false, code: err.code, message: err.message });
         }
-        res.status(500).json({ error: err.message });
+        res.status(500).json({ error: 'Payment verification unavailable' });
     }
 };
 
@@ -112,7 +112,7 @@ const webhook = async (req, res) => {
         const result = await paymentGatewayService.routeWebhook('paystack', req);
         return res.status(result.status || 200).send(result.message || 'OK');
     } catch (e) {
-        console.error('Paystack webhook error:', e);
+        console.error('Paystack webhook processing failed');
         return res.sendStatus(500);
     }
 };

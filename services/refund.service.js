@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const { assertFinancialOperationsAllowed } = require('../config/stagingFinance');
 const walletService = require('./wallet.service');
 const Transaction = require('../models/Transaction');
 const WalletLedger = require('../models/WalletLedger');
@@ -29,6 +30,7 @@ class RefundService {
      * money is not marked as a loss, and a later retry can still re-check.
      */
     static async processRefund(transactionId, reason, { mode } = {}) {
+        assertFinancialOperationsAllowed();
         const session = await mongoose.startSession();
         session.startTransaction();
 

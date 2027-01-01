@@ -4,7 +4,18 @@ const VTPassAdapter = require('../adapters/vtpass.adapter');
 const Vas2NetsAdapter = require('../adapters/vas2nets.adapter');
 const UniversalAdapter = require('../adapters/universal.adapter');
 
-const { decryptSecret } = require('../utils/crypto');
+const { decryptSecretStrict, isEncrypted } = require('../utils/crypto');
+const { assertFinancialOperationsAllowed } = require('../config/stagingFinance');
+const { connectionFailure } = require('../utils/providerConnection');
+const { deployed, providerBase } = require('../utils/outbound');
+
+function providerCredential(value) {
+    if (!value) return value;
+    if (!isEncrypted(value) && !deployed()) return value;
+    const decrypted = decryptSecretStrict(value);
+    if (!decrypted?.trim()) throw new Error('Provider credential unavailable');
+    return decrypted;
+}
 
 class ProviderService {
     constructor() {
@@ -65,11 +76,16 @@ class ProviderService {
             throw new Error(`Unsupported provider adapter: ${adapterType}`);
         }
 
-        const decryptedApiKey = decryptSecret(credentialSnapshot?.apiKey ?? providerConfig?.apiKey);
-        const decryptedSecretKey = decryptSecret(credentialSnapshot?.secretKey ?? providerConfig?.secretKey);
+        const decryptedApiKey = providerCredential(credentialSnapshot?.apiKey ?? providerConfig?.apiKey);
+        const decryptedSecretKey = providerCredential(credentialSnapshot?.secretKey ?? providerConfig?.secretKey);
+        const baseUrl = configSnapshot?.baseUrl ?? providerConfig?.baseUrl;
+        if (deployed()) {
+            providerBase(baseUrl);
+            if (!decryptedApiKey) throw new Error('Provider credential unavailable');
+        }
 
         return new AdapterClass({
-            baseUrl: configSnapshot?.baseUrl ?? providerConfig?.baseUrl,
+            baseUrl,
             apiKey: decryptedApiKey,
             secretKey: decryptedSecretKey,
             publicKey: configSnapshot && Object.prototype.hasOwnProperty.call(configSnapshot, 'publicKey')
@@ -81,32 +97,59 @@ class ProviderService {
         });
     }
 
+    async refreshBalance(provider) {
+        if (!provider) return { success: false, balance: null, balanceStatus: 'unconfigured' };
+        let failure;
+        try {
+            const adapter = await this.getAdapterInstance(provider.name, { providerId: provider._id });
+            const result = await adapter.checkBalance();
+            if (result.success && Number.isFinite(result.balance)) {
+                const lastBalanceCheck = new Date();
+                const stored = await Provider.updateOne({ _id: provider._id, updatedAt: provider.updatedAt },
+                    { $set: { balance: result.balance, lastBalanceCheck } });
+                if (stored.matchedCount !== 1) throw new Error('Provider changed');
+                Object.assign(provider, { balance: result.balance, lastBalanceCheck });
+                return { success: true, balance: result.balance, balanceStatus: 'fresh', lastBalanceCheck };
+            }
+            failure = connectionFailure(adapter, { status: result.upstreamStatus, message: result.message });
+        } catch { failure = { success: false, message: 'Check provider credentials, routing and availability' }; }
+        const stale = provider.lastBalanceCheck && Number.isFinite(provider.balance);
+        return { ...failure, balance: stale ? provider.balance : null, balanceStatus: stale ? 'stale' : 'unavailable',
+            lastBalanceCheck: provider.lastBalanceCheck || null };
+    }
+
     async purchaseAirtime(data, providerName) {
+        assertFinancialOperationsAllowed();
         const adapter = await this.getAdapterInstance(providerName);
         return adapter.purchaseAirtime(data);
     }
 
     async purchaseData(data, providerName) {
+        assertFinancialOperationsAllowed();
         const adapter = await this.getAdapterInstance(providerName);
         return adapter.purchaseData(data);
     }
 
     async purchaseElectricity(data, providerName) {
+        assertFinancialOperationsAllowed();
         const adapter = await this.getAdapterInstance(providerName);
         return adapter.purchaseElectricity(data);
     }
 
     async purchaseCable(data, providerName) {
+        assertFinancialOperationsAllowed();
         const adapter = await this.getAdapterInstance(providerName);
         return adapter.purchaseCable(data);
     }
 
     async purchaseExamPin(data, providerName) {
+        assertFinancialOperationsAllowed();
         const adapter = await this.getAdapterInstance(providerName);
         return adapter.purchaseExamPin(data);
     }
 
     async queryTransaction(refId, providerName, identity = {}) {
+        assertFinancialOperationsAllowed();
         if (!providerName || typeof providerName !== 'string' || !providerName.trim()) {
             throw new Error('Provider is required for transaction requery');
         }

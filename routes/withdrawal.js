@@ -12,12 +12,13 @@ const requireLegalCompliance = require('../middlewares/requireLegalCompliance')
 const requireOnboardingComplete = require('../middlewares/requireOnboardingComplete')
 
 // User routes
-router.post('/', verifyJWT, requireOnboardingComplete, requireLegalCompliance, requestWithdrawal)
+const { requireFinancialOperations } = require('../config/stagingFinance')
+router.post('/', verifyJWT, requireOnboardingComplete, requireFinancialOperations, requireLegalCompliance, requestWithdrawal)
 router.get('/me', verifyJWT, requireOnboardingComplete, getMyWithdrawals)
 
 // Admin routes
 router.get('/', verifyJWT, checkRoles('admin', 'superAdmin'), getAllWithdrawals)
 router.get('/:id', verifyJWT, checkRoles('admin', 'superAdmin'), getWithdrawalById)
-router.post('/:id/process', verifyJWT, checkRoles('admin', 'superAdmin'), processWithdrawal)
+router.post('/:id/process', verifyJWT, checkRoles('superAdmin'), requireFinancialOperations, processWithdrawal)
 
 module.exports = router

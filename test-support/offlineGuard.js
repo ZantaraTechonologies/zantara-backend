@@ -3,6 +3,7 @@
 // The default unit suite must remain hermetic even when a developer has a
 // credentialed .env file. Explicit real-database tests use a separate command.
 process.env.NODE_ENV = 'test';
+process.env.STAGING_FINANCIAL_OPERATIONS_ENABLED = 'false';
 process.env.ENABLE_DIVIDEND_CRON = 'false';
 process.env.ENABLE_TRANSACTION_RETRY_CRON = 'false';
 for (const name of [

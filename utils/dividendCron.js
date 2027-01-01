@@ -1,4 +1,5 @@
 const cron = require('node-cron');
+const { assertFinancialOperationsAllowed, financialOperationsRestricted } = require('../config/stagingFinance');
 const mongoose = require('mongoose');
 const { DateTime } = require('luxon');
 const BUSINESS_ZONE = 'Africa/Lagos';
@@ -48,6 +49,7 @@ const allocateDividendPool = (shareholders, poolKobo) => {
  * Can be called by the cron OR triggered manually by a superAdmin.
  */
 const runDividendPayout = async (at = new Date()) => {
+    assertFinancialOperationsAllowed();
     console.log('[DividendCron] Starting monthly dividend distribution...');
 
     const settings = await getInvestmentSettings();
@@ -218,8 +220,10 @@ const runDividendPayout = async (at = new Date()) => {
  * Runs daily at midnight and checks if today is the configured payout day
  */
 const startDividendCron = () => {
+    if (financialOperationsRestricted()) return;
     // Run at midnight every day — check inside if it's the right day
     const job = cron.schedule('0 0 * * *', async ({ date } = {}) => {
+        if (financialOperationsRestricted()) return;
         try {
             const at = date || new Date();
             const settings = await getInvestmentSettings();

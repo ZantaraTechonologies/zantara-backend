@@ -1,4 +1,5 @@
 const Transaction = require('../models/Transaction')
+const { operationalView } = require('../utils/credentialDisplay')
 const User = require('../models/User')
 const mongoose = require('mongoose')
 const {
@@ -31,7 +32,7 @@ const getUserTransaction = async (req, res, options = {}) => {
             : await Transaction.findOne({ userId, _id: id });
 
         if (transaction) {
-            return res.json(raw ? transaction : serializeCustomerTransaction(transaction));
+            return res.json(raw ? operationalView(transaction) : serializeCustomerTransaction(transaction));
         }
 
         // 2. Check WalletLedger for Skipped Commissions (ID might be a MongoDB ID or a "SKIP-" ref)
@@ -93,7 +94,7 @@ const getFilteredTransactions = async (req, res) => {
             .populate('userId', 'name email phone') // optional
             .limit(100) // limit for safety
 
-        res.status(200).json({ success: true, data: transactions })
+        res.status(200).json({ success: true, data: operationalView(transactions) })
     } catch (error) {
         console.error('Admin transaction fetch error:', error)
         res.status(500).json({ success: false, message: 'Server error' })
@@ -198,7 +199,7 @@ const getAllTransactions = async (req, res) => {
         res.status(200).json({ 
             success: true, 
             data: {
-                transactions,
+                transactions: operationalView(transactions),
                 pagination: { 
                     total, 
                     pages: Math.ceil(total / limit),

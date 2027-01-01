@@ -1,4 +1,5 @@
 const Notification = require('../models/Notification');
+const { assertFinancialOperationsAllowed, financialOperationsRestricted } = require('../config/stagingFinance');
 const SmsDelivery = require('../models/SmsDelivery');
 const Transaction = require('../models/Transaction');
 const User = require('../models/User');
@@ -241,8 +242,9 @@ class NotificationService {
         }).catch(() => ({ modifiedCount: 0 }));
 
         if (completion.modifiedCount !== 1) return false;
-        if (failed && this.credentialSmsRetriesEnabled && Number(delivery.attempts) < SMS_MAX_ATTEMPTS) {
+        if (failed && this.credentialSmsRetriesEnabled && !financialOperationsRestricted() && Number(delivery.attempts) < SMS_MAX_ATTEMPTS) {
             const retry = setTimeout(() => {
+                if (financialOperationsRestricted()) return;
                 this._dispatchCredentialSmsBatches(user, messages, activityType, eventKey, reference, brandName)
                     .catch(() => {});
             }, 30000);
@@ -291,6 +293,7 @@ class NotificationService {
     }
 
     async _recoverStaleCredentialSmsDelivery(candidate, staleBefore) {
+        assertFinancialOperationsAllowed();
         const rejectCandidate = async () => {
             await SmsDelivery.updateOne({
                 _id: candidate._id,
@@ -383,6 +386,7 @@ class NotificationService {
     }
 
     async recoverStaleCredentialSmsDeliveries() {
+        assertFinancialOperationsAllowed();
         if (this._credentialSmsRecoveryRunning) return { skipped: true, recovered: 0 };
         this._credentialSmsRecoveryRunning = true;
         const staleBefore = new Date(Date.now() - SMS_STALE_AFTER_MS);

@@ -1,6 +1,7 @@
-const axios = require('axios');
+const axios = require('../../utils/outbound').nativeClient('monnify');
 const crypto = require('crypto');
 const BasePaymentAdapter = require('./base-payment.adapter');
+const { assertFinancialOperationsAllowed } = require('../../config/stagingFinance');
 
 function normalizeTransactionCurrency(body = {}) {
     const currency = String(body.currency || '').trim().toUpperCase();
@@ -36,7 +37,8 @@ class MonnifyAdapter extends BasePaymentAdapter {
             timeout: 15000
         });
 
-        if (response.data && response.data.requestSuccessful) {
+        if ((!response.status || response.status === 200) && response.data?.requestSuccessful === true &&
+            typeof response.data.responseBody?.accessToken === 'string' && response.data.responseBody.accessToken.trim()) {
             this.cachedToken = response.data.responseBody.accessToken;
             const expiresIn = response.data.responseBody.expiresIn || 3600;
             this.tokenExpiry = new Date(Date.now() + (expiresIn - 300) * 1000);
@@ -119,6 +121,7 @@ class MonnifyAdapter extends BasePaymentAdapter {
     }
 
     async initializePayment({ user, amount, channel, channels, reference, callbackUrl, metadata = {} }) {
+        assertFinancialOperationsAllowed();
         if (!user || (!user.email && !user.phone)) {
             const error = this._definitiveInitializationError('MonnifyAdapter: customer email or phone is required');
             error.requestDispatched = false;
@@ -226,6 +229,7 @@ class MonnifyAdapter extends BasePaymentAdapter {
     }
 
     async createReservedAccount({ user, accountReference, verifiedIdentity } = {}) {
+        assertFinancialOperationsAllowed();
         this.assertVirtualAccountCustomer(user);
         if (!/^VIRTUAL_[a-f\d]{24}$/i.test(String(accountReference || ''))) {
             const error = new Error('A deterministic Monnify account reference is required');
@@ -309,6 +313,7 @@ class MonnifyAdapter extends BasePaymentAdapter {
     }
 
     async verifyPayment(reference) {
+        assertFinancialOperationsAllowed();
         if (!reference) throw new Error('MonnifyAdapter: reference is required for verification');
 
         let token;
@@ -479,6 +484,8 @@ class MonnifyAdapter extends BasePaymentAdapter {
 
     async testConnection() {
         try {
+            this._assertDiagnosticContext('monnify');
+            this.cachedToken = null;
             const token = await this.getAccessToken();
             return {
                 success: !!token,
@@ -487,7 +494,7 @@ class MonnifyAdapter extends BasePaymentAdapter {
         } catch (err) {
             return {
                 success: false,
-                message: err.message
+                message: 'Monnify authentication failed', upstreamStatus: err.response?.status
             };
         }
     }

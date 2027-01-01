@@ -24,6 +24,7 @@ async function logTransaction({
     response = {},
     transactionId
 }) {
+    require('../config/stagingFinance').assertFinancialOperationsAllowed();
     try {
         const create = resolvedTransactionId => Transaction.create({
             userId,

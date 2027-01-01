@@ -1,4 +1,5 @@
 const User = require('../models/User');
+const { operationalView } = require('../utils/credentialDisplay');
 const Transaction = require('../models/Transaction')
 const Log = require('../models/Logs')
 const mongoose = require('mongoose')
@@ -37,7 +38,7 @@ const getFilteredTransactions = async (req, res) => {
             .populate('userId', 'name email phone') // optional
             .limit(100) // limit for safety
 
-        res.status(200).json({ success: true, data: transactions })
+        res.status(200).json({ success: true, data: operationalView(transactions) })
     } catch (error) {
         console.error('Admin transaction fetch error:', error)
         res.status(500).json({ success: false, message: 'Server error' })
@@ -399,7 +400,7 @@ const getUserById = async (req, res) => {
 
         const userData = user.toObject();
         userData.balance = wallet ? wallet.balance : 0;
-        userData.transactions = transactions;
+        userData.transactions = operationalView(transactions);
         userData.stats = {
             monthlyVolume: monthlyStats[0]?.total || 0
         };

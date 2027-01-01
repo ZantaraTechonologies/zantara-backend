@@ -40,6 +40,7 @@ async function getAccessToken() {
 }
 
 async function initializePayment(email, amount, metadata = {}, reference) {
+    require('../config/stagingFinance').assertFinancialOperationsAllowed();
     if (!email) throw new Error('Monnify init: email is required');
     if (!amount || amount < 1) throw new Error('Monnify init: invalid amount');
 
@@ -81,6 +82,7 @@ async function initializePayment(email, amount, metadata = {}, reference) {
 }
 
 async function createReservedAccount(user) {
+    require('../config/stagingFinance').assertFinancialOperationsAllowed();
     if (!user.email && !user.phone) throw new Error('Monnify Reserved: Email or Phone is required');
 
     const token = await getAccessToken();

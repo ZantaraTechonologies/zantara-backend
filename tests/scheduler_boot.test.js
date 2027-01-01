@@ -40,9 +40,10 @@ test('boot binds the configured address and starts only the selected jobs after 
     assert.equal(jobs.length, 0);
     let listener;
     t.mock.method(express.application, 'listen', (options, ready) => { listener = { options, ready }; });
-    for (const [dividends, recovery] of [[false, false], [true, false], [false, true], [true, true]]) {
-        process.env.ENABLE_DIVIDEND_CRON = String(dividends);
-        process.env.ENABLE_TRANSACTION_RETRY_CRON = String(recovery);
+    for (const [dividends, recovery, restricted = false] of [[false, false, true], [false, false], [true, false], [false, true], [true, true]]) {
+        process.env.STAGING_FINANCIAL_OPERATIONS_ENABLED = String(!restricted);
+        process.env.ENABLE_DIVIDEND_CRON = String(dividends || restricted);
+        process.env.ENABLE_TRANSACTION_RETRY_CRON = String(recovery || restricted);
         calls.length = jobs.length = 0;
         listener = null;
         delete require.cache[require.resolve('../server')];
@@ -62,5 +63,5 @@ test('boot binds the configured address and starts only the selected jobs after 
         }
         assert.deepEqual(calls, recovery ? ['settlements', 'sms', 'accounts'] : []);
     }
-    assert.equal(checks.mock.callCount(), 4);
+    assert.equal(checks.mock.callCount(), 5);
 });

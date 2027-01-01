@@ -9,6 +9,14 @@ const WebhookEvent = require('../models/WebhookEvent')
 const User = require('../models/User')
 const AuditLog = require('../models/AuditLog')
 const paymentGatewayService = require('../services/paymentGateway.service')
+const { financialOperationsRestricted } = require('../config/stagingFinance')
+const { deployed } = require('../utils/outbound')
+
+function gatewayErrorMessage (error) {
+  if (/audit unavailable$/i.test(error?.message || '')) return 'Gateway operation or replacement audit unavailable'
+  if (error?.code === 11000) return 'A conflicting gateway record already exists.'
+  return 'Gateway operation failed. Check configuration and refresh gateway state before retrying.'
+}
 const {
   sanitizePaymentGateway,
   sanitizePaymentGatewayForClient
@@ -671,7 +679,7 @@ const getAllGateways = async (req, res) => {
       }
     })
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message })
+    res.status(500).json({ success: false, message: 'Unable to retrieve payment gateways' })
   }
 }
 
@@ -690,7 +698,7 @@ const getGatewayById = async (req, res) => {
     }
     res.json({ success: true, data: sanitizePaymentGateway(gateway) })
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message })
+    res.status(500).json({ success: false, message: 'Unable to retrieve payment gateway' })
   }
 }
 
@@ -973,7 +981,7 @@ const createGateway = async (req, res) => {
       } catch (_) {}
       mutationFinished = true
     }
-    res.status(400).json({ success: false, message: error.message })
+    res.status(400).json({ success: false, message: gatewayErrorMessage(error) })
   } finally {
     if (mutationSession) {
       if (!mutationFinished) {
@@ -1491,7 +1499,7 @@ const updateGateway = async (req, res) => {
       } catch (_) {}
       mutationFinished = true
     }
-    res.status(400).json({ success: false, message: error.message })
+    res.status(400).json({ success: false, message: gatewayErrorMessage(error) })
   } finally {
     if (mutationSession) {
       if (!mutationFinished) {
@@ -1627,7 +1635,7 @@ const updateGatewayStatus = async (req, res) => {
       } catch (_) {}
       mutationFinished = true
     }
-    res.status(400).json({ success: false, message: error.message })
+    res.status(400).json({ success: false, message: gatewayErrorMessage(error) })
   } finally {
     if (mutationSession) {
       if (!mutationFinished) {
@@ -1724,7 +1732,7 @@ const setDefaultGateway = async (req, res) => {
       } catch (_) {}
       mutationFinished = true
     }
-    res.status(400).json({ success: false, message: error.message })
+    res.status(400).json({ success: false, message: gatewayErrorMessage(error) })
   } finally {
     if (mutationSession) {
       if (!mutationFinished) {
@@ -1752,25 +1760,32 @@ const testGatewayConnection = async (req, res) => {
         .json({ success: false, message: 'Payment gateway not found' })
     }
 
-    const hydrated = paymentGatewayService._hydrateGatewayCredentials(gateway)
-    const adapter = paymentGatewayService.getAdapterInstance(hydrated)
-
-    let result = null
+    if (String(process.env.NODE_ENV).trim().toLowerCase() === 'staging' &&
+        (gateway.environment !== 'test' || resolveCustomerFundingEnvironment() !== 'test')) {
+      return res.status(403).json({ success: false, status: 'restricted_in_staging',
+        code: 'STAGING_SANDBOX_REQUIRED', message: 'Connection tests require a configured sandbox gateway in staging.' })
+    }
+    if (deployed() && (!decryptSecretStrict(gateway.secretKey)?.trim() ||
+        (gateway.webhookSecret && !decryptSecretStrict(gateway.webhookSecret)?.trim()))) {
+      return res.status(400).json({ success: false, status: 'unconfigured', message: 'Check encrypted gateway credentials.' })
+    }
+    let result
     try {
+      const hydrated = paymentGatewayService._hydrateGatewayCredentials(gateway)
+      const adapter = paymentGatewayService.getAdapterInstance(hydrated)
       result = await adapter.testConnection()
     } catch (adapterErr) {
-      result = {
-        success: false,
-        message:
-          adapterErr.message || 'Connection test threw an unhandled error'
-      }
+      result = { success: false, upstreamStatus: adapterErr.response?.status }
     }
 
+    const success = result?.success === true
+    const denied = [401, 403].includes(result?.upstreamStatus)
+    const label = getAdapterSpec(gateway.adapterType)?.label || 'gateway'
     const nextHealthCheck = {
-      status: result.success ? 'online' : 'offline',
+      status: success ? 'online' : 'offline',
       checkedAt: new Date(),
-      message: result.message ||
-        (result.success ? 'Connection successful' : 'Connection failed')
+      message: success ? `Connected to ${label} successfully` : denied
+        ? 'Authentication or access denied' : 'Check gateway credentials, environment and availability.'
     }
     gateway.lastHealthCheck = nextHealthCheck
     await gateway.save()
@@ -1787,17 +1802,21 @@ const testGatewayConnection = async (req, res) => {
         name: gateway.name,
         healthStatus: gateway.lastHealthCheck.status
       },
-      result.success ? 'success' : 'failure',
+      success ? 'success' : 'failure',
       req
     )
 
     res.json({
-      success: result.success,
-      message: result.message,
-      lastHealthCheck: gateway.lastHealthCheck
+      success,
+      status: success ? 'healthy' : 'unhealthy',
+      reachable: success || Number.isInteger(result?.upstreamStatus) || null,
+      authenticated: success ? true : denied ? false : null,
+      functional: success,
+      message: nextHealthCheck.message,
+      lastHealthCheck: nextHealthCheck
     })
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message })
+    res.status(500).json({ success: false, message: 'Unable to complete gateway diagnostics.' })
   }
 }
 
@@ -2080,7 +2099,7 @@ const replaceMonnifyMerchant = async (req, res) => {
     return res.status(error.statusCode || 400).json({
       success: false,
       ...(error.code ? { code: error.code } : {}),
-      message: error.message
+      message: gatewayErrorMessage(error)
     })
   } finally {
     if (mutationSession) {
@@ -2442,7 +2461,7 @@ const testMonnifyHostedCheckout = async (req, res) => {
       ...(error.reference
         ? { reference: error.reference, status: error.status || 'pending' }
         : {}),
-      message: error.message
+      message: gatewayErrorMessage(error)
     })
   } finally {
     if (mutationSession) {
@@ -2641,7 +2660,7 @@ const enableMonnifyCustomerFunding = async (req, res) => {
         status: verification.status,
         reference,
         retryAllowed: false,
-        message: verification.message || 'Monnify has not conclusively verified this validation payment.'
+        message: 'Monnify has not conclusively verified this validation payment.'
       })
     }
     const terminalProviderStatus = String(
@@ -2796,7 +2815,7 @@ const enableMonnifyCustomerFunding = async (req, res) => {
         status: verification.status,
         reference,
         retryAllowed: false,
-        message: verification.message || 'Monnify did not verify this validation payment as successful.'
+        message: 'Monnify did not verify this validation payment as successful.'
       })
     }
 
@@ -2946,7 +2965,7 @@ const enableMonnifyCustomerFunding = async (req, res) => {
         : (error.code ? { code: error.code } : {})),
       message: transactionConflict
         ? 'The validation state changed while the result was being saved. Refresh the gateway state before continuing.'
-        : error.message
+        : gatewayErrorMessage(error)
     })
   } finally {
     if (mutationSession) {
@@ -3035,7 +3054,7 @@ const recoverMonnifyGatewayTest = async (req, res) => {
         : {}),
       message: transactionConflict
         ? 'The recovery state changed while evidence was being saved. Refresh before retrying.'
-        : error.message
+        : gatewayErrorMessage(error)
     })
   }
 }
@@ -3066,7 +3085,7 @@ const deleteGateway = async (req, res) => {
       }
     })
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message })
+    res.status(500).json({ success: false, message: gatewayErrorMessage(error) })
   }
 }
 
@@ -3100,6 +3119,7 @@ const getReconciliationTransactions = async (req, res) => {
         type: tx.type,
         status: tx.status,
         recoveryAvailable:
+          !financialOperationsRestricted() &&
           tx.status === 'reconciliation_required' &&
           tx.type === 'gateway_test' &&
           String(tx.provider || '').toLowerCase() === 'monnify' &&
@@ -3121,7 +3141,10 @@ const getReconciliationTransactions = async (req, res) => {
         expectedCurrency: tx.expectedCurrency || null,
         confirmedCurrency: tx.confirmedCurrency || null,
         confirmedProviderRef: tx.confirmedProviderRef || null,
-        reconciliationReason: tx.reconciliationReason || null,
+        reconciliationReason: tx.reconciliationReason
+          ? (['Amount mismatch', 'Currency mismatch', 'Reference mismatch', 'Provider mismatch']
+              .find(reason => String(tx.reconciliationReason).startsWith(reason)) || 'Review payment evidence and settlement status')
+          : null,
         elapsedMinutes,
         createdAt: tx.createdAt,
         updatedAt: tx.updatedAt
@@ -3134,7 +3157,7 @@ const getReconciliationTransactions = async (req, res) => {
       count: formatted.length
     })
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message })
+    res.status(500).json({ success: false, message: 'Unable to retrieve reconciliation records' })
   }
 }
 
@@ -3152,7 +3175,7 @@ const getAdapterCapabilities = async (req, res) => {
       data: getPublicCapabilities()
     })
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message })
+    res.status(500).json({ success: false, message: 'Unable to retrieve gateway capabilities' })
   }
 }
 
@@ -3168,7 +3191,7 @@ const getFundingMethods = async (req, res) => {
     )
     res.json({ success: true, data: sanitized })
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message })
+    res.status(500).json({ success: false, message: 'Unable to retrieve payment methods' })
   }
 }
 
@@ -3219,21 +3242,21 @@ const resolveReconciliationTransaction = async (req, res) => {
 
     return res.json({ success: true, ...result })
   } catch (err) {
-    console.error('[Admin Reconciliation Resolve Error]', err.message)
+    console.error('[Admin Reconciliation] Settlement rejected')
     try {
       await logAction(
         adminId,
         operatorName,
         'PAYMENT_GATEWAY_RECONCILIATION_RESOLVE_FAILED',
         `Reference ${reference} settlement rejected`,
-        { reference, error: err.message },
+        { reference, error: 'Settlement rejected' },
         'failure',
         req
       )
     } catch (auditErr) {
       console.error('[Admin Reconciliation Audit Error]', auditErr.message)
     }
-    return res.status(400).json({ success: false, message: err.message })
+    return res.status(400).json({ success: false, message: 'Settlement rejected. Review evidence and claim ownership.' })
   }
 }
 

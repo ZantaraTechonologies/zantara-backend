@@ -1,4 +1,5 @@
 const crypto = require('crypto');
+const { assertFinancialOperationsAllowed } = require('../config/stagingFinance');
 const mongoose = require('mongoose');
 const Service = require('../models/Service');
 const ServiceIdentity = require('../models/ServiceIdentity');
@@ -45,6 +46,7 @@ const idempotencyConflict = () => serviceError(
 
 class BroadbandService {
     async replay(user, idempotencyKey, request = {}, { allowResume = false } = {}) {
+        if (allowResume) assertFinancialOperationsAllowed();
         if (!idempotencyKey || typeof idempotencyKey !== 'string') return null;
         const transaction = await purchaseService.findIdempotentTransaction(
             user._id || user.id,
@@ -284,6 +286,7 @@ class BroadbandService {
     }
 
     async purchase(user, { verificationContext, idempotencyKey, pin, expectedPrice, amount }) {
+        assertFinancialOperationsAllowed();
         if (!idempotencyKey || typeof idempotencyKey !== 'string') {
             throw serviceError('Idempotency-Key header is required');
         }

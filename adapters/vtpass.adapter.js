@@ -1,5 +1,8 @@
-const axios = require('axios');
+const { nativeClient, providerBase } = require('../utils/outbound');
+const { parseBalance, rejectedResponse, connectionFailure } = require('../utils/providerConnection');
+const axios = nativeClient('vtpass');
 const BaseAdapter = require('./base.adapter');
+const { assertFinancialOperationsAllowed } = require('../config/stagingFinance');
 const { PROVIDER_OUTCOMES } = require('../utils/providerOutcome');
 const { normalizeFulfillment } = require('../utils/fulfillment');
 
@@ -28,6 +31,7 @@ class VTPassAdapter extends BaseAdapter {
 
     /** POST to /pay */
     async _pay(payload) {
+        assertFinancialOperationsAllowed();
         const startedAt = Date.now();
         const res = await axios.post(`${this.baseUrl}/pay`, payload, {
             headers: this._authHeaders(),
@@ -48,7 +52,7 @@ class VTPassAdapter extends BaseAdapter {
 
     /** GET all services (providers) within a category identifier */
     async fetchServicesInCategory(identifier) {
-        const res = await axios.get(`${this.baseUrl}/services?identifier=${identifier}`, {
+        const res = await axios.get(`${this.baseUrl}/services?identifier=${encodeURIComponent(identifier)}`, {
             headers: this._authHeaders(),
             timeout: 15000,
         });
@@ -58,7 +62,7 @@ class VTPassAdapter extends BaseAdapter {
     /** GET service variations (plan list) */
     async fetchVariations(serviceID) {
         try {
-            const res = await axios.get(`${this.baseUrl}/service-variations?serviceID=${serviceID}`, {
+            const res = await axios.get(`${this.baseUrl}/service-variations?serviceID=${encodeURIComponent(serviceID)}`, {
                 headers: this._authHeaders(),
                 timeout: 15000,
             });
@@ -107,6 +111,7 @@ class VTPassAdapter extends BaseAdapter {
     // ─────────────────────────────────────────────
 
     async purchaseAirtime({ request_id, serviceID, phone, amount }) {
+        assertFinancialOperationsAllowed();
         try {
             const finalServiceID = (serviceID || '').toLowerCase();
             const raw = await this._pay({ request_id, serviceID: finalServiceID, amount, phone });
@@ -117,6 +122,7 @@ class VTPassAdapter extends BaseAdapter {
     }
 
     async purchaseData({ request_id, serviceID, billersCode, variation_code, phone, amount }) {
+        assertFinancialOperationsAllowed();
         try {
             const finalServiceID = (serviceID || '').toLowerCase();
             const finalVarCode = (variation_code || '');
@@ -128,6 +134,7 @@ class VTPassAdapter extends BaseAdapter {
     }
 
     async purchaseElectricity({ request_id, serviceID, billersCode, variation_code, amount, phone }) {
+        assertFinancialOperationsAllowed();
         try {
             const finalServiceID = (serviceID || '').toLowerCase();
             const finalVarCode = (variation_code || '');
@@ -139,6 +146,7 @@ class VTPassAdapter extends BaseAdapter {
     }
 
     async purchaseCable({ request_id, serviceID, billersCode, variation_code, amount, phone, quantity }) {
+        assertFinancialOperationsAllowed();
         try {
             const finalServiceID = (serviceID || '').toLowerCase();
             const finalVarCode = (variation_code || '');
@@ -150,6 +158,7 @@ class VTPassAdapter extends BaseAdapter {
     }
 
     async purchaseExamPin({ request_id, serviceID, variation_code, amount, quantity, phone, billersCode }) {
+        assertFinancialOperationsAllowed();
         try {
             let finalServiceID = (serviceID || '').toLowerCase();
             
@@ -193,6 +202,7 @@ class VTPassAdapter extends BaseAdapter {
 
     /** Requery a transaction by request_id */
     async queryTransaction(request_id) {
+        assertFinancialOperationsAllowed();
         try {
             const res = await axios.post(`${this.baseUrl}/requery`, { request_id }, {
                 headers: this._authHeaders(),
@@ -207,6 +217,7 @@ class VTPassAdapter extends BaseAdapter {
     /** GET vendor API balance */
     async checkBalance() {
         try {
+            providerBase(this.baseUrl);
             const url = `${this.baseUrl}/balance`;
             
             // VTPass Balance check strictly requires ONLY api-key and public-key.
@@ -228,16 +239,13 @@ class VTPassAdapter extends BaseAdapter {
             
             // In Sandbox, success code is often 1. In Live, it is 000.
             const code = String(res.data?.code || '');
-            const isSuccess = code === '000' || code === '1';
-
-            return { 
-                success: isSuccess, 
-                balance: res.data?.contents?.balance || 0,
-                raw: res.data,
-                message: res.data?.response_description || res.data?.message || (isSuccess ? 'Success' : 'Invalid Credentials or Request Failed')
-            };
+            const balance = parseBalance(res.data?.contents?.balance);
+            if (rejectedResponse(res) || !['000', '1'].includes(code) || !Number.isFinite(balance)) {
+                return connectionFailure(this, res, 'Provider returned a missing or invalid balance');
+            }
+            return { success: true, balance };
         } catch (err) {
-            return this._errorResponse(err);
+            return connectionFailure(this, err.response);
         }
     }
 

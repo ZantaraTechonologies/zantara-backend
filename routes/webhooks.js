@@ -18,6 +18,7 @@ const { unifiedWebhook } = require('../controllers/paymentWebhookController');
 //
 // type: '*/*' captures every content-type so providers that send
 // text/plain or application/octet-stream are handled identically.
-router.post('/payment/:gatewayCode', express.raw({ type: '*/*' }), unifiedWebhook);
+const { requireFinancialOperations } = require('../config/stagingFinance');
+router.post('/payment/:gatewayCode', requireFinancialOperations, express.raw({ type: '*/*' }), unifiedWebhook);
 
 module.exports = router;

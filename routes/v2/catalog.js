@@ -1,10 +1,9 @@
 const express = require('express');
 const router = express.Router();
 const catalogController = require('../../controllers/v2/catalogController');
-const { verifyJWT } = require('../../middlewares/auth');
 
 /**
- * Normalized Catalog Routes (v2)
+ * Public storefront: active catalog data only. Staff configuration is under /admin.
  */
 
 // Full catalog hierarchy

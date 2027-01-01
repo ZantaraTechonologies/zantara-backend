@@ -1,5 +1,8 @@
-const axios = require('axios');
+const { nativeClient, providerBase } = require('../utils/outbound');
+const { parseBalance, rejectedResponse, connectionFailure } = require('../utils/providerConnection');
+const axios = nativeClient('vas2nets');
 const BaseAdapter = require('./base.adapter');
+const { assertFinancialOperationsAllowed } = require('../config/stagingFinance');
 const { PROVIDER_OUTCOMES } = require('../utils/providerOutcome');
 const { normalizeFulfillment } = require('../utils/fulfillment');
 
@@ -29,6 +32,7 @@ class Vas2NetsAdapter extends BaseAdapter {
     }
 
     async purchaseAirtime({ request_id, serviceID, phone, amount }) {
+        assertFinancialOperationsAllowed();
         try {
             const res = await axios.post(`${this.baseUrl}/pay`, { 
                 auth: this.auth,
@@ -41,6 +45,7 @@ class Vas2NetsAdapter extends BaseAdapter {
     }
 
     async purchaseData({ request_id, serviceID, billersCode, variation_code, phone, amount }) {
+        assertFinancialOperationsAllowed();
         try {
             const res = await axios.post(`${this.baseUrl}/pay`, { 
                 auth: this.auth,
@@ -53,6 +58,7 @@ class Vas2NetsAdapter extends BaseAdapter {
     }
 
     async purchaseElectricity({ request_id, serviceID, billersCode, variation_code, amount, phone }) {
+        assertFinancialOperationsAllowed();
         try {
             const res = await axios.post(`${this.baseUrl}/pay`, { 
                 auth: this.auth,
@@ -65,6 +71,7 @@ class Vas2NetsAdapter extends BaseAdapter {
     }
 
     async purchaseCable({ request_id, serviceID, billersCode, variation_code, amount, phone }) {
+        assertFinancialOperationsAllowed();
         try {
             const res = await axios.post(`${this.baseUrl}/pay`, { 
                 auth: this.auth,
@@ -77,6 +84,7 @@ class Vas2NetsAdapter extends BaseAdapter {
     }
 
     async purchaseExamPin({ request_id, serviceID, variation_code, amount, quantity, phone }) {
+        assertFinancialOperationsAllowed();
         try {
             const res = await axios.post(`${this.baseUrl}/pay`, { 
                 auth: this.auth,
@@ -89,6 +97,7 @@ class Vas2NetsAdapter extends BaseAdapter {
     }
 
     async queryTransaction(request_id) {
+        assertFinancialOperationsAllowed();
         try {
             const res = await axios.post(`${this.baseUrl}/requery`, { 
                 auth: this.auth, 
@@ -102,14 +111,13 @@ class Vas2NetsAdapter extends BaseAdapter {
 
     async checkBalance() {
         try {
+            providerBase(this.baseUrl);
             const res = await axios.post(`${this.baseUrl}/balance`, { auth: this.auth }, { timeout: 10000 });
-            return { 
-                success: true, 
-                balance: res.data?.balance || 0,
-                raw: res.data
-            };
+            const balance = parseBalance(res.data?.balance);
+            if (rejectedResponse(res) || !Number.isFinite(balance)) return connectionFailure(this, res, 'Provider returned a missing or invalid balance');
+            return { success: true, balance };
         } catch (err) {
-            return { success: false, balance: 0, message: err.message };
+            return connectionFailure(this, err.response);
         }
     }
 

@@ -5,20 +5,18 @@ const {
     revenuePerDay,
     topUsedServices,
     dailyUserRegistrations,
-    getUserEarningsSummary,
-    getUserEarningsHistory,
     getAdminEarningsAnalytics,
     getDashboardStats
 } = require('../controllers/analyticsController')
 
 const { verifyJWT, checkRoles } = require('../middlewares/auth')
 
-// Protect with admin middleware if needed
-router.get('/transactions/daily', getDailyTransactions)
-router.get('/transactions/daily-revenue', revenuePerDay)
-router.get('/services/top-used', topUsedServices)
-router.get('/users/registrations/daily', dailyUserRegistrations)
-router.get('/dashboard', verifyJWT, checkRoles('admin', 'superAdmin'), getDashboardStats)
+const staff = [verifyJWT, checkRoles('admin', 'superAdmin')]
+router.get('/transactions/daily', staff, getDailyTransactions)
+router.get('/transactions/daily-revenue', staff, revenuePerDay)
+router.get('/services/top-used', staff, topUsedServices)
+router.get('/users/registrations/daily', staff, dailyUserRegistrations)
+router.get('/dashboard', staff, getDashboardStats)
 
 // Admin Earnings (Step 11)
 router.get('/admin/earnings', verifyJWT, checkRoles('superAdmin'), getAdminEarningsAnalytics)

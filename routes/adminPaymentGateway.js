@@ -2,6 +2,7 @@
 
 const express = require('express');
 const router = express.Router();
+const { requireFinancialOperations } = require('../config/stagingFinance');
 const { verifyJWT, checkRoles } = require('../middlewares/auth');
 const { adminReauthenticationLimiter } = require('../middlewares/limiter');
 const {
@@ -30,7 +31,7 @@ router.get('/reconciliation', verifyJWT, checkRoles('admin', 'superAdmin'), getR
 // Writable reconciliation: SUPERADMIN ONLY. Settles a 'processing' (crash-window)
 // payment to success with exactly-once credit. Registered before /:id to avoid
 // placeholder capture.
-router.post('/reconciliation/resolve', verifyJWT, checkRoles('superAdmin'), resolveReconciliationTransaction);
+router.post('/reconciliation/resolve', verifyJWT, checkRoles('superAdmin'), requireFinancialOperations, resolveReconciliationTransaction);
 
 // Capabilities endpoint: safe metadata only, no credentials
 // MUST be mounted before /:id to avoid param collision
@@ -44,10 +45,11 @@ router.put('/:id', verifyJWT, checkRoles('superAdmin'), updateGateway);
 router.patch('/:id/status', verifyJWT, checkRoles('superAdmin'), updateGatewayStatus);
 router.post('/:id/set-default', verifyJWT, checkRoles('superAdmin'), setDefaultGateway);
 router.post('/:id/test-connection', verifyJWT, checkRoles('superAdmin'), testGatewayConnection);
-router.post('/:id/replace-monnify-merchant', verifyJWT, checkRoles('superAdmin'), adminReauthenticationLimiter, replaceMonnifyMerchant);
-router.post('/:id/test-monnify-checkout', verifyJWT, checkRoles('superAdmin'), adminReauthenticationLimiter, testMonnifyHostedCheckout);
-router.post('/:id/enable-monnify-customer-funding', verifyJWT, checkRoles('superAdmin'), adminReauthenticationLimiter, enableMonnifyCustomerFunding);
-router.post('/:id/recover-monnify-gateway-test', verifyJWT, checkRoles('superAdmin'), adminReauthenticationLimiter, recoverMonnifyGatewayTest);
+const merchantOperation = [verifyJWT, checkRoles('superAdmin'), requireFinancialOperations, adminReauthenticationLimiter];
+router.post('/:id/replace-monnify-merchant', merchantOperation, replaceMonnifyMerchant);
+router.post('/:id/test-monnify-checkout', merchantOperation, testMonnifyHostedCheckout);
+router.post('/:id/enable-monnify-customer-funding', merchantOperation, enableMonnifyCustomerFunding);
+router.post('/:id/recover-monnify-gateway-test', merchantOperation, recoverMonnifyGatewayTest);
 // Compatibility endpoint: always returns the durable no-hard-delete policy.
 router.delete('/:id', verifyJWT, checkRoles('superAdmin'), deleteGateway);
 

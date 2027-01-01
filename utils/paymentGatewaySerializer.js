@@ -1,6 +1,47 @@
 'use strict';
 
 const { getAdapterSpec } = require('../adapters/payment/paymentAdapterRegistry');
+const { decryptSecretStrict } = require('./crypto');
+const { safeBaseUrl, safeLiteral, containsCredential } = require('./credentialDisplay');
+
+function safeDate(value) {
+    if (!value || !(value instanceof Date || typeof value === 'string')) return null;
+    const date = new Date(value);
+    return Number.isFinite(date.getTime()) ? date : null;
+}
+
+function safeGatewayMetadata(doc, credentials) {
+    const metadata = doc.metadata instanceof Map ? Object.fromEntries(doc.metadata) : doc.metadata || {};
+    const clean = {};
+    if (typeof metadata.administrativeSandboxOnly === 'boolean') clean.administrativeSandboxOnly = metadata.administrativeSandboxOnly;
+    if (doc.adapterType !== 'monnify') return clean;
+    if (typeof metadata.contractCode === 'string' && /^\d{1,32}$/.test(metadata.contractCode)
+        && !containsCredential(metadata.contractCode, credentials)) clean.contractCode = metadata.contractCode;
+    for (const key of ['checkoutValidation', 'customerFundingEligibility']) {
+        const evidence = metadata[key];
+        if (!evidence || typeof evidence !== 'object') continue;
+        const fields = {};
+        for (const name of ['initializedAt', 'verifiedAt', 'expiresAt']) {
+            const date = safeDate(evidence[name]);
+            if (date) fields[name] = date;
+        }
+        for (const name of ['configurationVersion', 'amountKobo']) {
+            if (Number.isSafeInteger(evidence[name])) fields[name] = evidence[name];
+        }
+        for (const [name, values] of Object.entries({
+            status: ['initializing', 'initialized', 'ambiguous', 'verified', 'eligible', 'failed', 'expired'],
+            provider: ['monnify'], environment: ['test', 'live'], currency: ['NGN']
+        })) {
+            if (values.includes(evidence[name])) fields[name] = evidence[name];
+        }
+        for (const name of ['reference', 'gatewayId', 'providerTransactionId']) {
+            const value = evidence[name];
+            if (safeLiteral(value) && /^[\w.|:-]{1,160}$/.test(value) && !containsCredential(value, credentials)) fields[name] = value;
+        }
+        clean[key] = fields;
+    }
+    return clean;
+}
 
 const virtualAccountCapability = (adapterType, gatewayCode) => {
     const normalizedAdapter = String(adapterType || '').toLowerCase();
@@ -38,6 +79,12 @@ const virtualAccountCapability = (adapterType, gatewayCode) => {
 function sanitizePaymentGateway(gateway) {
     if (!gateway) return null;
     const doc = gateway.toObject ? gateway.toObject() : { ...gateway };
+    const secret = decryptSecretStrict(doc.secretKey);
+    const webhook = decryptSecretStrict(doc.webhookSecret);
+    const credentials = [secret, webhook, doc.secretKey, doc.webhookSecret, doc.adapterType === 'monnify' && doc.publicKey];
+    const checkedAt = safeDate(doc.lastHealthCheck?.checkedAt);
+    const publicKey = safeLiteral(doc.publicKey) && !containsCredential(doc.publicKey, credentials)
+        && /^(?:pk_(?:test|live)_|FLWPUBK[_-])[\w-]+$/.test(doc.publicKey) ? doc.publicKey : '';
 
     return {
         _id: doc._id,
@@ -48,17 +95,23 @@ function sanitizePaymentGateway(gateway) {
         environment: doc.environment,
         isDefault: !!doc.isDefault,
         priority: doc.priority || 1,
-        // Public key is safe to return — it is non-secret by design (payment form embed)
-        publicKey: doc.publicKey || '',
-        baseUrl: doc.baseUrl || '',
+        // Monnify stores a merchant API credential in the publicKey slot.
+        publicKey: doc.adapterType === 'monnify' ? '' : publicKey,
+        publicKeyConfigured: Boolean(doc.publicKey),
+        baseUrl: safeBaseUrl(doc.baseUrl, credentials),
         supportedChannels: doc.supportedChannels || [],
         virtualAccounts: virtualAccountCapability(doc.adapterType || doc.code, doc.code),
-        metadata: doc.metadata || {},
-        lastHealthCheck: doc.lastHealthCheck || { status: 'unknown' },
+        metadata: safeGatewayMetadata(doc, credentials),
+        lastHealthCheck: {
+            status: checkedAt && ['online', 'offline'].includes(doc.lastHealthCheck.status) ? doc.lastHealthCheck.status : 'unknown',
+            checkedAt, freshness: checkedAt ? 'stale' : 'unverified'
+        },
         createdAt: doc.createdAt,
         updatedAt: doc.updatedAt,
         // Boolean credential indicators — no prefix, suffix, or fragment of the actual secret
         secretKeyConfigured: !!(doc.secretKey && doc.secretKey.length > 0),
+        secretKeyValid: Boolean(secret?.trim()),
+        webhookSecretValid: Boolean(webhook?.trim()),
         webhookSecretConfigured: !!(doc.webhookSecret && doc.webhookSecret.length > 0)
     };
 }
