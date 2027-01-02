@@ -71,8 +71,8 @@ class PinService {
      * Verify a user's transaction PIN
      */
     async verifyPin(userId, pin, { enforceLockout = false } = {}) {
-        // Investment routes opt into persistent account lockout. Existing
-        // non-investment callers retain their established verification contract.
+        if (typeof pin !== 'string' || !/^\d{4}$/.test(pin)) throw createPinError('Invalid transaction PIN', 'TRANSACTION_PIN_INVALID', 400);
+        // Financial entry points share the persisted account-level lockout.
         if (!enforceLockout) {
             const user = await User.findOne({ _id: userId, status: true }).select('+transactionPin');
             if (!user || !user.transactionPin) {

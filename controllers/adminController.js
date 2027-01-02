@@ -1,5 +1,7 @@
 const User = require('../models/User');
 const { operationalView } = require('../utils/credentialDisplay');
+const { parseInvestmentMoney } = require('../utils/investmentValidation');
+const { randomUUID } = require('node:crypto');
 const Transaction = require('../models/Transaction')
 const Log = require('../models/Logs')
 const mongoose = require('mongoose')
@@ -131,7 +133,10 @@ const updateUserRole = async (req, res) => {
             oldUser.roles[0] !== role
         );
         const statusChanged = status !== undefined && oldUser.status !== status;
-        if (roleChanged || statusChanged) update.$inc = { authVersion: 1 };
+        if (roleChanged || statusChanged) {
+            update.$inc = { authVersion: 1 };
+            update.$unset = { ...require('../services/passwordReset.service').clearReset };
+        }
 
         const user = Object.keys(update.$set).length > 0
             ? await User.findByIdAndUpdate(id, update, { new: true, runValidators: true })
@@ -422,8 +427,8 @@ const adminCreditWallet = async (req, res) => {
         if (!mongoose.Types.ObjectId.isValid(userId)) {
             return res.status(400).json({ message: 'Invalid User ID' });
         }
-        const amountNum = Number(amount);
-        if (!amountNum || amountNum <= 0) {
+        let amountNum;
+        try { amountNum = parseInvestmentMoney(amount).naira; } catch {
             return res.status(400).json({ message: 'Amount must be a positive number' });
         }
         if (!reason || !reason.trim()) {
@@ -436,7 +441,7 @@ const adminCreditWallet = async (req, res) => {
         const walletService = require('../services/wallet.service');
         const { logAction } = require('./auditController');
 
-        const refId = 'ADM-CR-' + Date.now();
+        const refId = 'ADM-CR-' + randomUUID();
         const result = await walletService.credit(userId, amountNum, refId, 'admin_manual_credit');
 
         await logAction(
@@ -452,7 +457,7 @@ const adminCreditWallet = async (req, res) => {
             message: `Your wallet has been credited with ₦${amountNum.toLocaleString()} by the administrator. Reason: ${reason}`,
             type: 'system',
             metadata: { transactionId: refId }
-        });
+        }).catch(() => console.error('[Wallet] Credit notification failed'));
 
         res.json({
             success: true,
@@ -474,8 +479,8 @@ const adminDebitWallet = async (req, res) => {
         if (!mongoose.Types.ObjectId.isValid(userId)) {
             return res.status(400).json({ message: 'Invalid User ID' });
         }
-        const amountNum = Number(amount);
-        if (!amountNum || amountNum <= 0) {
+        let amountNum;
+        try { amountNum = parseInvestmentMoney(amount).naira; } catch {
             return res.status(400).json({ message: 'Amount must be a positive number' });
         }
         if (!reason || !reason.trim()) {
@@ -488,7 +493,7 @@ const adminDebitWallet = async (req, res) => {
         const walletService = require('../services/wallet.service');
         const { logAction } = require('./auditController');
 
-        const refId = 'ADM-DB-' + Date.now();
+        const refId = 'ADM-DB-' + randomUUID();
         const result = await walletService.debit(userId, amountNum, refId, 'admin_manual_debit');
 
         await logAction(
@@ -504,7 +509,7 @@ const adminDebitWallet = async (req, res) => {
             message: `Your wallet was debited with ₦${amountNum.toLocaleString()} by the administrator. Reason: ${reason}`,
             type: 'system',
             metadata: { transactionId: refId }
-        });
+        }).catch(() => console.error('[Wallet] Debit notification failed'));
 
         res.json({
             success: true,

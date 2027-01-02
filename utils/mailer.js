@@ -21,6 +21,7 @@ const sendEmail = async (to, subject, html, activityType = null) => {
             host: address,
             port: 587,
             secure: false,
+            requireTLS: true,
             auth: {
                 user: process.env.MAIL_USER,
                 pass: process.env.MAIL_PASS
@@ -51,7 +52,7 @@ const sendEmail = async (to, subject, html, activityType = null) => {
         console.log("Email sent successfully:", info.messageId);
         return info;
     } catch (error) {
-        console.error("Email notification skipped (Connection Issue):", error.message);
+        console.error('Email delivery failed');
         return null; // Don't throw, just fail silently
     }
 }

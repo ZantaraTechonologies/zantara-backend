@@ -35,6 +35,7 @@ const providerSchema = new mongoose.Schema({
         type: Number, 
         default: 0 
     },
+    lastDiagnostic: require('../utils/integrationDiagnostic').diagnosticFields,
     lastBalanceCheck: { 
         type: Date 
     },

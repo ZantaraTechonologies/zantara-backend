@@ -54,6 +54,9 @@ const register = async (req, res) => {
     if (!name || !phone || !email || !password) {
         return res.status(400).json({ message: "Name, email, phone and password are required" });
     }
+    if (typeof password !== 'string' || password.length < 8 || Buffer.byteLength(password) > 72) {
+        return res.status(400).json({ message: 'Use at least 8 characters and at most 72 UTF-8 bytes.' });
+    }
 
     if (passwordConfirmation !== undefined && passwordConfirmation !== password) {
         return res.status(400).json({
@@ -250,9 +253,10 @@ const verifyEmail = async (req, res) => {
 const login = async (req, res) => {
     let { identifier, email, phone, password, rememberMe } = req.body // Support 'identifier' or specific fields
 
-    let loginId = (identifier || email || phone || "").trim().toLowerCase();
+    const suppliedId = identifier || email || phone;
+    const loginId = typeof suppliedId === 'string' ? suppliedId.trim().toLowerCase() : '';
 
-    if (!loginId || !password) {
+    if (!loginId || loginId.length > 254 || typeof password !== 'string' || !password) {
         return res.status(400).json({ message: 'Login ID and password are required' })
     }
 
@@ -406,6 +410,7 @@ const updateUser = async (req, res) => {
                     ...(emailChanged ? { isEmailVerified: false } : {})
                 },
                 $unset: {
+                    ...passwordResetService.clearReset,
                     ...(phoneChanged ? {
                         phoneVerificationChallengeId: 1,
                         phoneVerificationOtpDigest: 1,
@@ -475,21 +480,20 @@ const updateUser = async (req, res) => {
 const forgotPassword = async (req, res) => {
     const genericResetResponse = PASSWORD_RESET_RESPONSE;
     try {
-        const { phone } = req.body;
-        if (!phone) return res.status(400).json({ message: 'Phone number is required' });
-
-        const challenge = await passwordResetService.issueResetChallenge(phone);
+        const { phone, email } = req.body || {};
+        const identifier = email ?? phone;
+        if (typeof identifier !== 'string' || (email != null) !== identifier.includes('@') || (phone != null && email != null)) return res.json(genericResetResponse);
+        const challenge = await passwordResetService.issueResetChallenge(identifier);
         if (!challenge) return res.json(genericResetResponse);
 
         const { user, otp } = challenge;
-        const deliveries = [
-            sendSMS(user.phone, `Your Zantara password reset code is: ${otp}. Valid for 10 minutes.`, 'password_reset')
-        ];
-        if (user.email) {
+        const deliveries = [];
+        if (email == null && user.isPhoneVerified) {
+            deliveries.push(sendSMS(user.phone, `Your Zantara password reset code is: ${otp}. Valid for 10 minutes.`, 'password_reset'));
+        } else if (email != null && user.isEmailVerified && user.email === email.trim().toLowerCase()) {
             const html = `
                 <div style="font-family: Arial, sans-serif; padding: 20px; color: #333;">
                     <h2>Password Reset Request</h2>
-                    <p>Hello ${user.name || 'User'},</p>
                     <p>We received a request to reset your password. Your verification code is:</p>
                     <h1 style="color: #136A63; letter-spacing: 5px;">${otp}</h1>
                     <p>This code is valid for 10 minutes. If you did not request this, please ignore this email.</p>
@@ -521,20 +525,20 @@ const forgotPassword = async (req, res) => {
 
 const verifyResetOTP = async (req, res) => {
     try {
-        const { phone, otp } = req.body;
-        if (!phone || !otp) return res.status(400).json({ message: 'Phone and OTP are required' });
-
-        const { resetToken } = await passwordResetService.verifyResetChallenge(phone, otp);
+        const { email, phone, otp } = req.body || {};
+        const { resetToken } = await passwordResetService.verifyResetChallenge(email ?? phone, otp);
+        res.set?.('Cache-Control', 'no-store');
         res.json({ success: true, token: resetToken, message: 'Reset code verified' });
     } catch (error) {
-        res.status(error.statusCode || 400).json({ message: 'Invalid or expired reset code' });
+        if (!error.statusCode) return res.status(503).json({ message: 'Verification is temporarily unavailable.' });
+        res.status(400).json({ message: 'Invalid or expired reset code' });
     }
 }
 
 const resetPassword = async (req, res) => {
     try {
-        const { password } = req.body;
-        const user = await passwordResetService.completePasswordReset(req.params.token, password);
+        const { password, token } = req.body || {};
+        const user = await passwordResetService.completePasswordReset(req.params.token ?? token, password);
         await logSecurityEvent({
             userId: user._id,
             action: 'PASSWORD_RESET_COMPLETED',
@@ -545,7 +549,7 @@ const resetPassword = async (req, res) => {
             title: 'Password Restored',
             message: 'Your Zantara account password has been successfully reset.',
             type: 'security'
-        }).catch(error => console.error('[Password Reset] Notification failed:', error.message));
+        }).catch(() => console.error('[Password Reset] Notification failed'));
 
         res.json({
             success: true,
@@ -553,7 +557,8 @@ const resetPassword = async (req, res) => {
             reauthenticationRequired: true
         });
     } catch (err) {
-        res.status(err.statusCode || 400).json({ message: err.message || 'Invalid or expired reset authorization' });
+        if (!err.statusCode) return res.status(503).json({ message: 'Password reset is temporarily unavailable.' });
+        res.status(err.statusCode).json({ code: err.code, message: err.message });
     }
 }
 
@@ -611,6 +616,9 @@ const changePassword = async (req, res) => {
         if (!newPassword) {
             return res.status(400).json({ message: "New password is required." });
         }
+        if (typeof newPassword !== 'string' || newPassword.length < 8 || Buffer.byteLength(newPassword) > 72) {
+            return res.status(400).json({ message: 'Use at least 8 characters and at most 72 UTF-8 bytes.' });
+        }
 
         // Fetch user with password and history
         const user = await User.findById(userId).select('+password +passwordHistory authVersion');
@@ -659,6 +667,7 @@ const changePassword = async (req, res) => {
             },
             {
                 $set: { password: hashed, passwordHistory: newHistory },
+                $unset: { ...passwordResetService.clearReset },
                 $inc: { authVersion: 1 }
             },
             { new: true }

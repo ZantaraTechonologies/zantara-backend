@@ -38,6 +38,8 @@ jspm_packages/
 .env.production
 .env.local
 .env.*.local
+.env.*
+!.env.example
 
 # Binaries compiled by node-gyp
 build/Release/

@@ -2,6 +2,18 @@ const mongoose = require('mongoose');
 const { assertFinancialOperationsAllowed } = require('../config/stagingFinance');
 const Wallet = require('../models/Wallet');
 const WalletLedger = require('../models/WalletLedger');
+const { parseInvestmentMoney } = require('../utils/investmentValidation');
+
+// Preserve the stored naira schema, but perform each mutation in integer kobo.
+function changeBalance(balance, delta) {
+    const before = parseInvestmentMoney(balance, { allowZero: true, label: 'Wallet balance' }).kobo;
+    const change = parseInvestmentMoney(Math.abs(delta)).kobo;
+    const after = before + Math.sign(delta) * change;
+    if (!Number.isSafeInteger(after) || after < 0 || Math.round((after / 100) * 100) !== after) {
+        throw new Error('Invalid wallet balance after mutation');
+    }
+    return after / 100;
+}
 
 class WalletService {
     /**
@@ -21,7 +33,7 @@ class WalletService {
             if (!wallet) throw new Error('Wallet not found');
 
             const balanceBefore = wallet.balance;
-            wallet.balance += amount;
+            wallet.balance = changeBalance(wallet.balance, amount);
             await wallet.save({ session });
 
             const balanceAfter = wallet.balance;
@@ -69,7 +81,7 @@ class WalletService {
             }
 
             const balanceBefore = wallet.balance;
-            wallet.balance -= amount;
+            wallet.balance = changeBalance(wallet.balance, -amount);
             await wallet.save({ session });
 
             const balanceAfter = wallet.balance;
@@ -112,8 +124,8 @@ class WalletService {
             if (!wallet || wallet.balance < amount) throw new Error('Insufficient balance to freeze');
 
             const balanceBefore = wallet.balance;
-            wallet.balance -= amount;
-            wallet.frozen += amount;
+            wallet.balance = changeBalance(wallet.balance, -amount);
+            wallet.frozen = changeBalance(wallet.frozen, amount);
             await wallet.save({ session });
 
             const balanceAfter = wallet.balance;
@@ -155,8 +167,8 @@ class WalletService {
             if (!wallet || wallet.frozen < amount) throw new Error('Insufficient frozen funds');
 
             const balanceBefore = wallet.balance;
-            wallet.frozen -= amount;
-            wallet.balance += amount;
+            wallet.frozen = changeBalance(wallet.frozen, -amount);
+            wallet.balance = changeBalance(wallet.balance, amount);
             await wallet.save({ session });
 
             const balanceAfter = wallet.balance;

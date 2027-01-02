@@ -2,6 +2,8 @@ const Wallet = require('../models/Wallet')
 const User = require('../models/User')
 const Transaction = require('../models/Transaction')
 const mongoose = require('mongoose')
+const { randomUUID } = require('node:crypto')
+const { parseInvestmentMoney } = require('../utils/investmentValidation')
 const { generateTransactionId } = require('../utils/generateID')
 const { phoneIdentityCandidates } = require('../utils/customerProfile')
 
@@ -24,7 +26,12 @@ const getWallet = async (req, res) => {
     res.json(wallet)
 }
 
-const bcrypt = require('bcryptjs')
+const pinService = require('../services/pin.service')
+
+const notifyAfterCommit = async (userId, details) => {
+    try { await require('../services/notification.service').sendInApp(userId, details); }
+    catch { console.error('[Wallet] Post-commit notification unavailable'); }
+};
 
 const redeemEarnings = async (req, res) => {
     const session = await mongoose.startSession();
@@ -32,7 +39,7 @@ const redeemEarnings = async (req, res) => {
     try {
         const userId = req.user.id;
         const { amount, pin } = req.body;
-        const amountNum = Number(amount);
+        const amountNum = parseInvestmentMoney(amount).naira;
 
         if (!amountNum || amountNum <= 0) {
             await session.abortTransaction();
@@ -41,24 +48,12 @@ const redeemEarnings = async (req, res) => {
         }
 
         // Verify PIN
-        const user = await User.findById(userId).select('+transactionPin').session(session);
+        await pinService.verifyPin(userId, pin, { enforceLockout: true });
+        const user = await User.findById(userId).session(session);
         if (!user || !user.isPinSet) {
             await session.abortTransaction();
             session.endSession();
             return res.status(400).json({ message: 'Transaction PIN not set' });
-        }
-
-        if (!pin) {
-            await session.abortTransaction();
-            session.endSession();
-            return res.status(400).json({ message: 'Transaction PIN is required' });
-        }
-
-        const pinMatch = await bcrypt.compare(pin, user.transactionPin);
-        if (!pinMatch) {
-            await session.abortTransaction();
-            session.endSession();
-            return res.status(400).json({ message: 'Invalid transaction PIN' });
         }
 
         if ((user.referralBalance || 0) < amountNum) {
@@ -67,7 +62,7 @@ const redeemEarnings = async (req, res) => {
             return res.status(400).json({ message: 'Insufficient referral balance' });
         }
 
-        const refId = 'RED-' + Date.now();
+        const refId = 'RED-' + randomUUID();
 
         // Reserve the globally unique transaction identity before any wallet
         // mutation. The enclosing MongoDB transaction keeps the write atomic.
@@ -92,8 +87,7 @@ const redeemEarnings = async (req, res) => {
         await session.commitTransaction();
         session.endSession();
 
-        const notificationService = require('../services/notification.service');
-        await notificationService.sendInApp(userId, {
+        await notifyAfterCommit(userId, {
             title: 'Referral Commission Transfer Successful',
             message: `₦${amount.toLocaleString()} from your Referral Commission Balance has been added to your main wallet.`,
             type: 'transaction'
@@ -107,7 +101,8 @@ const redeemEarnings = async (req, res) => {
     } catch (err) {
         await session.abortTransaction();
         session.endSession();
-        console.error('Redeem error:', err);
+        if (err.statusCode) return res.status(err.statusCode).json({ message: err.message });
+        if (/^Amount must/.test(err.message)) return res.status(400).json({ message: 'Invalid amount' });
         res.status(500).json({ message: 'Internal server error' });
     }
 }
@@ -134,19 +129,16 @@ const transferMoney = async (req, res) => {
     try {
         const { identifier, amount, pin, remarks } = req.body;
         const senderId = req.user.id;
-        const amountNum = Number(amount);
-
-        if (!amountNum || amountNum < 100) throw new Error('Minimum transfer is ₦100');
+        const amountNum = parseInvestmentMoney(amount).naira;
+        if (amountNum < 100) throw new Error('Minimum transfer is ₦100');
 
         // 1. PIN Validation
-        const sender = await User.findById(senderId).select('+transactionPin name phone isPinSet').session(session);
-        if (!sender.isPinSet) throw new Error('Transaction PIN not set');
-        const pinMatch = await bcrypt.compare(pin, sender.transactionPin);
-        if (!pinMatch) throw new Error('Invalid transaction PIN');
+        await pinService.verifyPin(senderId, pin, { enforceLockout: true });
+        const sender = await User.findById(senderId).select('name phone isPinSet').session(session);
 
         // 2. Resolve Recipient
         const receiver = await User.findOne(recipientLookup(identifier)).session(session);
-        if (!receiver) throw new Error('Recipient not found');
+        if (!receiver?.status) throw new Error('Recipient not found');
         if (receiver._id.toString() === senderId) throw new Error('Cannot transfer to yourself');
 
         // 3. Fee Calculation
@@ -161,14 +153,14 @@ const transferMoney = async (req, res) => {
         if (feeConfig.type === 'tiered') {
             fee = Math.ceil(amountNum / (feeConfig.increment || 500)) * (feeConfig.feePerIncrement || 20);
         } else if (feeConfig.type === 'flat') {
-            fee = feeConfig.value || 0;
+            fee = Number(feeConfig.value ?? 0);
         } else if (feeConfig.type === 'percentage') {
             fee = (amountNum * (feeConfig.value || 0)) / 100;
-        }
+        } else throw new Error('Unknown transfer fee configuration');
 
-        const totalDebit = amountNum + fee;
-
-        const reference = 'TRF-' + Date.now();
+        fee = parseInvestmentMoney(fee, { allowZero: true, label: 'Transfer fee' }).naira;
+        const totalDebit = parseInvestmentMoney(amountNum + fee).naira;
+        const reference = 'TRF-' + randomUUID();
 
         // Reserve both customer transaction identities before wallet entries.
         // A duplicate-key failure therefore aborts before financial writes run.
@@ -181,7 +173,7 @@ const transferMoney = async (req, res) => {
             amount: amountNum,
             fee: fee,
             status: 'success',
-            details: { recipientName: receiver.name, recipientPhone: receiver.phone, remarks }
+            details: { recipientName: receiver.name, recipientPhone: receiver.phone, remarks, fee }
         }, {
             userId: receiver._id,
             transactionId: generateTransactionId(),
@@ -191,7 +183,7 @@ const transferMoney = async (req, res) => {
             amount: amountNum,
             status: 'success',
             details: { senderName: sender.name, senderPhone: sender.phone, remarks }
-        }], { session });
+        }], { session, ordered: true });
 
         // 4. Atomic Debit & Credit
         await walletService.debit(senderId, totalDebit, reference, 'wallet_transfer_out', null, session);
@@ -201,14 +193,13 @@ const transferMoney = async (req, res) => {
         session.endSession();
 
         // 6. Notifications
-        const notificationService = require('../services/notification.service');
-        await notificationService.sendInApp(senderId, {
+        await notifyAfterCommit(senderId, {
             title: 'Transfer Successful',
             message: `You sent ₦${amountNum.toLocaleString()} to ${receiver.name}. Fee: ₦${fee}`,
             type: 'transaction'
         });
 
-        await notificationService.sendInApp(receiver._id, {
+        await notifyAfterCommit(receiver._id, {
             title: 'Money Received',
             message: `You received ₦${amountNum.toLocaleString()} from ${sender.name}.`,
             type: 'transaction'
@@ -219,8 +210,8 @@ const transferMoney = async (req, res) => {
     } catch (err) {
         await session.abortTransaction();
         session.endSession();
-        console.error('Transfer error:', err);
-        res.status(400).json({ error: err.message });
+        const expected = /^(Minimum transfer|Invalid transaction PIN|Transaction PIN|Recipient not found|Cannot transfer|Insufficient wallet|Amount must)/.test(err.message);
+        res.status(err.statusCode || 400).json({ error: expected ? err.message : 'Transfer unavailable. Check your history before retrying.' });
     }
 }
 

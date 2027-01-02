@@ -312,6 +312,18 @@ class PaymentGatewayService {
       .filter(g => this._isCustomerFundingEligible(g))
   }
 
+  async assertActiveProductionGateways () {
+    const gateways = await PaymentGateway.find({ status: 'active' }).select('+virtualAccountMutationVersion')
+    for (const gateway of gateways) {
+      if (gateway.environment !== 'live' || !this.isSupportedAdapterType(gateway.adapterType) ||
+          !decryptSecretStrict(gateway.secretKey)?.trim() ||
+          (gateway.webhookSecret && !decryptSecretStrict(gateway.webhookSecret)?.trim())) {
+        throw new Error('Active production gateways require live, readable database credentials')
+      }
+      assertGatewayCredentials(this._hydrateGatewayCredentials(gateway))
+    }
+  }
+
   async assertDatabaseManagedPaystackReady ({
     requireLive = String(process.env.PAYMENT_GATEWAY_REQUIRE_LIVE || '')
       .trim()
@@ -841,7 +853,8 @@ class PaymentGatewayService {
   _assertSettlementEnvironment (transactionStatus) {
     if (!transactionStatus) return
     const runtimeEnvironment = resolveCustomerFundingEnvironment()
-    if (transactionStatus.type === 'gateway_test' && runtimeEnvironment !== 'test') return
+    if (transactionStatus.type === 'gateway_test' && runtimeEnvironment !== 'test' &&
+        String(process.env.NODE_ENV).trim().toLowerCase() !== 'production') return
     const snapshotEnvironment = String(
       transactionStatus.gatewayConfigSnapshot?.environment || ''
     ).trim().toLowerCase()
@@ -1768,7 +1781,9 @@ class PaymentGatewayService {
     const runtime = resolveCustomerFundingEnvironment()
     const filter = { type: { $in: [...AUTOMATIC_SETTLEMENT_TYPES] } }
     if (runtime === 'test') filter['gatewayConfigSnapshot.environment'] = 'test'
-    if (runtime === 'live') {
+    if (String(process.env.NODE_ENV).trim().toLowerCase() === 'production') {
+      filter['gatewayConfigSnapshot.environment'] = 'live'
+    } else if (runtime === 'live') {
       filter.$and = [{ $or: [
         { 'gatewayConfigSnapshot.environment': 'live' },
         { type: 'gateway_test', 'gatewayConfigSnapshot.environment': 'test' }

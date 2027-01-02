@@ -76,6 +76,9 @@ class RefundService {
             // transaction before crediting back.
             const debitEntry = await WalletLedger.findOne({
                 transactionId: transaction._id,
+                userId: transaction.userId,
+                amount: transaction.amount,
+                reference: transaction.refId,
                 entryType: 'debit'
             }).session(session);
             if (!debitEntry) {

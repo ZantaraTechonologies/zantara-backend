@@ -301,9 +301,9 @@ async function run() {
         }
     });
 
-    await test('Q. generic withdrawal PIN implementation is not modified', async () => {
+    await test('Q. withdrawal verification enforces the shared account-level PIN lockout', async () => {
         const source = fs.readFileSync(path.join(__dirname, '../controllers/withdrawalController.js'), 'utf8');
-        assert.match(source, /bcrypt\.compare\(pin, user\.transactionPin\)/);
+        assert.match(source, /pinService\.verifyPin\(userId, pin, \{ enforceLockout: true \}\)/);
     });
 
     await test('R. a correct request cannot clear a concurrently established lock', async () => {

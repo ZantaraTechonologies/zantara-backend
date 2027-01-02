@@ -6,10 +6,14 @@ const PaymentGateway = require('../models/PaymentGateway');
 const { financialOperationsRestricted } = require('../config/stagingFinance');
 const { decryptSecretStrict } = require('../utils/crypto');
 const { assertGatewayCredentials } = require('../utils/paymentGatewayEligibility');
+const { diagnosticView } = require('../utils/integrationDiagnostic');
 
 // Monitoring is passive. Only the explicit adapter tests perform outbound I/O.
 function integrationStatus(record, gateway = false) {
+    if (record === undefined) return 'unavailable';
     if (!record) return 'unconfigured';
+    if (record.status === 'inactive') return 'inactive';
+    if (record.status === 'maintenance') return 'unavailable';
     if (gateway && String(process.env.NODE_ENV).trim().toLowerCase() === 'staging' && record.environment !== 'test') {
         return 'restricted_in_staging';
     }
@@ -23,18 +27,29 @@ function integrationStatus(record, gateway = false) {
                 baseUrl: record.baseUrl, publicKey: record.publicKey, secretKey: key });
         } catch { return 'unhealthy'; }
     }
-    return (gateway ? record.lastHealthCheck?.checkedAt : record.lastBalanceCheck) ? 'stale' : 'unverified';
+    return diagnosticView(record) || record.lastBalanceCheck ? 'stale' : 'unverified';
+}
+
+async function findIntegration(model, filter, fields) {
+    try {
+        let query = model.findOne(filter);
+        if (fields && query.select) query = query.select(fields);
+        return await query;
+    } catch { return undefined; }
 }
 
 exports.getSystemStatus = async (req, res) => {
     const connected = mongoose.connection.readyState === 1;
     try {
         const [provider, gateway] = connected ? await Promise.all([
-            Provider.findOne({ adapterType: 'vtpass', status: 'active' }),
-            PaymentGateway.findOne({ code: 'paystack' })
+            findIntegration(Provider, { adapterType: 'vtpass', status: 'active' }).then(active =>
+                active === null ? findIntegration(Provider, { adapterType: 'vtpass' }) : active),
+            findIntegration(PaymentGateway, { code: 'paystack' }, '+virtualAccountMutationVersion')
         ]) : [];
-        const vtpass = connected ? integrationStatus(provider) : 'unverified';
-        const paystack = connected ? integrationStatus(gateway, true) : 'unverified';
+        const vtpass = integrationStatus(provider);
+        const paystack = integrationStatus(gateway, true);
+        const vendorTest = provider && diagnosticView(provider);
+        const gatewayTest = gateway && diagnosticView(gateway);
         res.json({
             success: true,
             status: {
@@ -45,8 +60,10 @@ exports.getSystemStatus = async (req, res) => {
             details: {
                 database: connected ? 'healthy' : 'unhealthy', server: 'healthy',
                 vtpassMessage: `Provider ${vtpass}; use a balance enquiry for a fresh result.`,
-                vtpassCheckedAt: provider?.lastBalanceCheck || null,
-                paystackCheckedAt: gateway?.lastHealthCheck?.checkedAt || null,
+                vtpassCheckedAt: vendorTest?.checkedAt || null,
+                vtpassLastSuccessAt: vendorTest?.lastSuccessAt || null,
+                paystackCheckedAt: gatewayTest?.checkedAt || null,
+                paystackLastSuccessAt: gatewayTest?.lastSuccessAt || null,
                 liveProbePerformed: false
             }
         });

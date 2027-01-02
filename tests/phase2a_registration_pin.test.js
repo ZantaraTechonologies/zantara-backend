@@ -85,7 +85,7 @@ test('login, password reset, and transfer lookup all accept legacy phone represe
     let resetVerifyFilter;
     await withPatched([{
         target: User,
-        key: 'findOne',
+        key: 'findOneAndUpdate',
         value: filter => {
             resetVerifyFilter = filter;
             return { select: async () => null };
@@ -97,6 +97,8 @@ test('login, password reset, and transfer lookup all accept legacy phone represe
         );
     });
     assert.deepEqual(resetVerifyFilter.phone.$in, expectedCandidates);
+    assert.equal(resetVerifyFilter.isPhoneVerified, true);
+    assert.equal(resetVerifyFilter.passwordResetAttempts.$lt, 5);
 
     let transferFilter;
     await withPatched([{

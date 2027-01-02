@@ -164,9 +164,8 @@ function assertGatewayCredentials (gateway, { allowSandbox = false } = {}) {
     error.code = 'PAYMENT_GATEWAY_RUNTIME_ENVIRONMENT_MISMATCH'
     throw error
   }
-  // Live deployments also support explicitly pinned, non-creditable sandbox
-  // validation. A test runtime must never instantiate a live adapter.
-  if (environment !== runtime && !(allowSandbox && environment === 'test')) reject()
+  const production = String(process.env.NODE_ENV).trim().toLowerCase() === 'production'
+  if (environment !== runtime && !(allowSandbox && !production && environment === 'test')) reject()
   if (typeof secretKey !== 'string' || !secretKey.trim() ||
       isEncrypted(secretKey) || isEncrypted(gateway.webhookSecret)) reject()
   if (adapter === 'paystack') {
@@ -176,10 +175,12 @@ function assertGatewayCredentials (gateway, { allowSandbox = false } = {}) {
   } else if (adapter === 'monnify') {
     if (base !== MONNIFY_BASE_URLS[environment] || !publicKey ||
         (environment === 'test' && !/^MK_TEST(?:_|$)/i.test(publicKey)) ||
-        (environment === 'live' && /^MK_TEST/i.test(publicKey))) reject()
+        (environment === 'live' && /^MK_TEST/i.test(publicKey)) ||
+        (production && !/^MK_PROD_.+/.test(publicKey))) reject()
   } else if (adapter === 'flutterwave') {
     if (base && base !== 'https://api.flutterwave.com/v3') reject()
     const test = environment === 'test'
+    if (production && (!/^FLWSECK-/.test(secretKey) || (publicKey && !/^FLWPUBK-/.test(publicKey)))) reject()
     if (/^FLWSECK_TEST[-_]/i.test(secretKey) !== test ||
         (publicKey && /^FLWPUBK_TEST[-_]/i.test(publicKey) !== test)) reject()
   }

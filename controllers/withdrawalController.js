@@ -4,6 +4,8 @@ const Withdrawal = require('../models/Withdrawal')
 const User = require('../models/User')
 const notificationService = require('../services/notification.service')
 const walletService = require('../services/wallet.service')
+const pinService = require('../services/pin.service')
+const { parseInvestmentMoney } = require('../utils/investmentValidation')
 const settingsService = require('../services/settings.service')
 const { sendEmail } = require('../utils/mailer')
 
@@ -70,7 +72,10 @@ const isExpectedWalletError = error => /insufficient|wallet not found/i.test(err
 // User requests withdrawal
 const requestWithdrawal = async (req, res) => {
     const { amount, accountId, pin } = req.body
-    const normalizedAmount = Number(amount)
+    let normalizedAmount
+    try { normalizedAmount = parseInvestmentMoney(amount).naira } catch (_) {
+        return res.status(400).json({ message: 'Enter a positive amount with at most two decimal places' })
+    }
 
     if (!Number.isFinite(normalizedAmount) || normalizedAmount < 500) {
         return res.status(400).json({ message: 'Minimum withdrawal is ₦500.00' })
@@ -87,9 +92,7 @@ const requestWithdrawal = async (req, res) => {
             return res.status(400).json({ message: 'Transaction PIN not set' })
         }
 
-        const bcrypt = require('bcryptjs')
-        const isMatch = await bcrypt.compare(pin, user.transactionPin)
-        if (!isMatch) return res.status(400).json({ message: 'Invalid transaction PIN' })
+        await pinService.verifyPin(userId, pin, { enforceLockout: true })
 
         let account
         try {
@@ -104,7 +107,7 @@ const requestWithdrawal = async (req, res) => {
             value: 10
         })
         const fee = calculateWithdrawalFee(normalizedAmount, feeConfig)
-        const totalDebit = normalizedAmount + fee
+        const totalDebit = parseInvestmentMoney(normalizedAmount + fee).naira
         if (!Number.isFinite(totalDebit) || totalDebit <= 0) {
             throw new Error('Invalid withdrawal total')
         }
@@ -164,7 +167,10 @@ const requestWithdrawal = async (req, res) => {
         if (session && !committed) {
             try { await session.abortTransaction() } catch (_) {}
         }
-        console.error('Withdrawal error:', error)
+        if (error.statusCode && /^(?:TRANSACTION_PIN|PIN_STATE)/.test(error.code)) {
+            return res.status(error.statusCode).json({ message: error.message })
+        }
+        console.error('Withdrawal request failed')
         if (isExpectedWalletError(error)) return res.status(400).json({ message: error.message })
         return res.status(500).json({ message: 'Unable to process withdrawal request' })
     } finally {
@@ -206,7 +212,9 @@ const processWithdrawal = async (req, res) => {
         }
 
         totalDebit = Number(request.totalDebit ?? (Number(request.amount) + Number(request.fee || 0)))
-        if (!Number.isFinite(totalDebit) || totalDebit <= 0) throw new Error('Invalid withdrawal total')
+        const expectedKobo = parseInvestmentMoney(request.amount).kobo +
+            parseInvestmentMoney(request.fee ?? 0, { allowZero: true }).kobo
+        if (parseInvestmentMoney(totalDebit).kobo !== expectedKobo) throw new Error('Invalid withdrawal total')
 
         if (terminalStatus === 'completed') {
             await walletService.unfreeze(request.userId, totalDebit, request.reference || request._id, 'withdrawal_approval', session)

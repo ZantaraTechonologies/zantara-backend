@@ -2,6 +2,7 @@
 
 const assert = require('assert');
 const bcrypt = require('bcryptjs');
+const pinService = require('../services/pin.service');
 const mongoose = require('mongoose');
 
 const Withdrawal = require('../models/Withdrawal');
@@ -27,6 +28,7 @@ delete require.cache[require.resolve('../controllers/withdrawalController')];
 const controller = require('../controllers/withdrawalController');
 
 const originals = {
+    verifyPin: pinService.verifyPin,
     startSession: mongoose.startSession,
     withdrawalCreate: Withdrawal.create,
     withdrawalFindById: Withdrawal.findById,
@@ -237,6 +239,10 @@ function resetState() {
 
     mongoose.startSession = async () => createSession();
     settingsService.getSetting = async () => clone(state.feeConfig);
+    pinService.verifyPin = async (userId, pin, options) => {
+        assert.equal(options.enforceLockout, true);
+        assert.ok(await bcrypt.compare(pin, makeUser().transactionPin));
+    };
     walletService.freeze = freezeMock;
     walletService.unfreeze = unfreezeMock;
     walletService.debit = debitMock;
@@ -666,6 +672,7 @@ run().catch(error => {
     Withdrawal.findOneAndUpdate = originals.withdrawalFindOneAndUpdate;
     Withdrawal.find = originals.withdrawalFind;
     User.findById = originals.userFindById;
+    pinService.verifyPin = originals.verifyPin;
     Wallet.findOne = originals.walletFindOne;
     WalletLedger.create = originals.ledgerCreate;
     walletService.freeze = originals.freeze;

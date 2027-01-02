@@ -564,6 +564,7 @@ class PurchaseService {
                 normalized.message || 'Provider definitively rejected the transaction',
                 { mode: 'provider_failure' }
             );
+            if (refund.skipped) return this._pendingResult(transaction, normalized.outcome, 'Debit evidence needs reconciliation.');
             const customer = await User.findById(transaction.userId);
             if (!refund.alreadyRefunded && customer) {
                 notificationService.notifyPurchaseFailure(customer, {
@@ -623,7 +624,7 @@ class PurchaseService {
         let resumedUndispatched = false;
 
         try {
-            await pinService.verifyPin(userId, pin);
+            await pinService.verifyPin(userId, pin, { enforceLockout: true });
             user = await User.findById(userId);
             if (!user) throw new Error('User not found');
 
@@ -711,6 +712,10 @@ class PurchaseService {
 
             const costPrice = pricingResult.baseCostPrice;
             const finalAmount = pricingResult.salePrice;
+            if (!Number.isFinite(costPrice) || costPrice < 0 || !Number.isFinite(finalAmount)) {
+                throw purchaseError('Invalid purchase pricing', 'INVALID_PURCHASE_PRICE', 400);
+            }
+            require('../utils/investmentValidation').parseInvestmentMoney(finalAmount, { label: 'Sale price' });
             const pricingSnapshot = {
                 serviceId: service._id,
                 providerId: offer.providerId._id,
@@ -862,11 +867,11 @@ class PurchaseService {
                     _id: transaction._id,
                     status: 'pending',
                     isLoss: false,
-                    ...(idempotencyKey ? { dispatchState: 'not_dispatched' } : {})
+                    dispatchState: 'not_dispatched'
                 },
                 { $set: { dispatchState: 'dispatching' } }
             );
-            if (idempotencyKey && dispatchClaim.modifiedCount !== 1) {
+            if (dispatchClaim.modifiedCount !== 1) {
                 const latest = await Transaction.findById(transaction._id);
                 return this._existingTransactionResult(latest || transaction);
             }

@@ -16,6 +16,25 @@ const RESET_SECURITY = Object.freeze({
     MAX_OTP_ATTEMPTS: 5
 });
 
+const customer = { status: true, role: { $nin: ['admin', 'superAdmin'] }, roles: { $nin: ['admin', 'superAdmin'] } };
+const clearReset = Object.freeze({
+    passwordResetChallengeId: 1, passwordResetOtpDigest: 1, passwordResetExpiresAt: 1,
+    passwordResetAttempts: 1, passwordResetConsumedAt: 1,
+    passwordResetTokenDigest: 1, passwordResetTokenExpiresAt: 1
+});
+
+function resetTarget(identifier) {
+    if (typeof identifier !== 'string' || identifier.length > 254) return null;
+    const value = identifier.trim().toLowerCase();
+    // A single mailbox, never a Nodemailer address list or display name.
+    if (/^[^\s@,;<>:"\\]+@[^\s@,;<>:"\\]+\.[^\s@,;<>:"\\]+$/.test(value)) {
+        return { email: value, isEmailVerified: true };
+    }
+    if (!/^\+?[\d ()-]{10,22}$/.test(value)) return null;
+    try { return { phone: { $in: phoneIdentityCandidates(value) }, isPhoneVerified: true }; }
+    catch { return null; }
+}
+
 const securityError = (message, statusCode = 400, code = 'INVALID_RESET_AUTHORIZATION') => {
     const error = new Error(message);
     error.statusCode = statusCode;
@@ -43,7 +62,9 @@ const safeDigestEqual = (left, right) => {
 
 const generateResetOtp = () => crypto.randomInt(0, 1000000).toString().padStart(6, '0');
 
-const issueResetChallenge = async phone => {
+const issueResetChallenge = async identifier => {
+    const target = resetTarget(identifier);
+    if (!target) return null;
     const now = new Date();
     const challengeId = crypto.randomUUID();
     const otp = generateResetOtp();
@@ -52,8 +73,7 @@ const issueResetChallenge = async phone => {
 
     const user = await User.findOneAndUpdate(
         {
-            phone: { $in: phoneIdentityCandidates(phone) },
-            status: true,
+            ...target, ...customer,
             $or: [
                 { passwordResetRequestedAt: { $exists: false } },
                 { passwordResetRequestedAt: { $lte: cooldownBoundary } }
@@ -73,20 +93,26 @@ const issueResetChallenge = async phone => {
                 passwordResetTokenExpiresAt: 1
             }
         },
-        { new: true }
-    ).select('name email phone status');
+        { returnDocument: 'after' }
+    ).select('email phone isEmailVerified isPhoneVerified');
 
     return user ? { user, otp } : null;
 };
 
-const verifyResetChallenge = async (phone, otp) => {
+const verifyResetChallenge = async (identifier, otp) => {
+    const target = resetTarget(identifier);
+    if (!target || typeof otp !== 'string' || !/^\d{6}$/.test(otp)) throw securityError('Invalid or expired reset code');
     const now = new Date();
-    const user = await User.findOne({ phone: { $in: phoneIdentityCandidates(phone) }, status: true })
-        .select('+passwordResetChallengeId +passwordResetOtpDigest +passwordResetExpiresAt +passwordResetAttempts authVersion email role roles');
-
-    if (!user || !user.passwordResetChallengeId || !user.passwordResetOtpDigest ||
-        !user.passwordResetExpiresAt || user.passwordResetExpiresAt <= now ||
-        Number(user.passwordResetAttempts || 0) >= RESET_SECURITY.MAX_OTP_ATTEMPTS) {
+    // Reserve a guess before comparing: parallel requests share one database budget.
+    const user = await User.findOneAndUpdate({
+        ...target, ...customer,
+        passwordResetOtpDigest: { $exists: true },
+        passwordResetConsumedAt: { $exists: false },
+        passwordResetExpiresAt: { $gt: now },
+        passwordResetAttempts: { $lt: RESET_SECURITY.MAX_OTP_ATTEMPTS }
+    }, { $inc: { passwordResetAttempts: 1 } }, { returnDocument: 'after' })
+        .select('+passwordResetChallengeId +passwordResetOtpDigest authVersion');
+    if (!user?.passwordResetChallengeId || !user.passwordResetOtpDigest) {
         throw securityError('Invalid or expired reset code');
     }
 
@@ -96,16 +122,6 @@ const verifyResetChallenge = async (phone, otp) => {
     );
 
     if (!safeDigestEqual(suppliedDigest, user.passwordResetOtpDigest)) {
-        await User.findOneAndUpdate(
-            {
-                _id: user._id,
-                status: true,
-                passwordResetChallengeId: user.passwordResetChallengeId,
-                passwordResetExpiresAt: { $gt: now },
-                passwordResetAttempts: { $lt: RESET_SECURITY.MAX_OTP_ATTEMPTS }
-            },
-            { $inc: { passwordResetAttempts: 1 } }
-        );
         throw securityError('Invalid or expired reset code');
     }
 
@@ -114,11 +130,10 @@ const verifyResetChallenge = async (phone, otp) => {
     const consumed = await User.findOneAndUpdate(
         {
             _id: user._id,
-            status: true,
+            ...customer, ...target, ...authVersionFilter(user.authVersion),
             passwordResetChallengeId: user.passwordResetChallengeId,
             passwordResetOtpDigest: user.passwordResetOtpDigest,
-            passwordResetExpiresAt: { $gt: now },
-            passwordResetAttempts: { $lt: RESET_SECURITY.MAX_OTP_ATTEMPTS },
+            passwordResetExpiresAt: { $gt: new Date() },
             passwordResetConsumedAt: { $exists: false }
         },
         {
@@ -129,7 +144,7 @@ const verifyResetChallenge = async (phone, otp) => {
             },
             $unset: { passwordResetOtpDigest: 1 }
         },
-        { new: true }
+        { returnDocument: 'after' }
     ).select('email role roles authVersion');
 
     if (!consumed) throw securityError('Invalid or expired reset code');
@@ -140,9 +155,10 @@ const verifyResetChallenge = async (phone, otp) => {
 };
 
 const completePasswordReset = async (token, password) => {
-    if (typeof password !== 'string' || password.length === 0) {
-        throw securityError('New password is required');
+    if (typeof password !== 'string' || password.trim().length < 12 || Buffer.byteLength(password) > 72) {
+        throw securityError('Use at least 12 characters and at most 72 UTF-8 bytes.', 400, 'RESET_PASSWORD_POLICY');
     }
+    if (typeof token !== 'string' || token.length > 2048) throw securityError('Invalid or expired reset authorization');
 
     let decoded;
     try {
@@ -165,11 +181,11 @@ const completePasswordReset = async (token, password) => {
     }
 
     if (user.password && await bcrypt.compare(password, user.password)) {
-        throw securityError('New password cannot be your current password');
+        throw securityError('Choose a password you have not recently used.', 400, 'RESET_PASSWORD_REUSED');
     }
     for (const oldHash of user.passwordHistory || []) {
         if (await bcrypt.compare(password, oldHash)) {
-            throw securityError('You cannot reuse any of your last 5 passwords');
+            throw securityError('Choose a password you have not recently used.', 400, 'RESET_PASSWORD_REUSED');
         }
     }
 
@@ -178,25 +194,17 @@ const completePasswordReset = async (token, password) => {
     const updated = await User.findOneAndUpdate(
         {
             _id: user._id,
-            status: true,
+            ...customer,
             passwordResetTokenDigest: expectedTokenDigest,
-            passwordResetTokenExpiresAt: { $gt: now },
+            passwordResetTokenExpiresAt: { $gt: new Date() },
             ...authVersionFilter(decoded.authVersion)
         },
         {
             $set: { password: hashedPassword, passwordHistory },
             $inc: { authVersion: 1 },
-            $unset: {
-                passwordResetTokenDigest: 1,
-                passwordResetTokenExpiresAt: 1,
-                passwordResetChallengeId: 1,
-                passwordResetOtpDigest: 1,
-                passwordResetExpiresAt: 1,
-                passwordResetAttempts: 1,
-                passwordResetConsumedAt: 1
-            }
+            $unset: { ...clearReset }
         },
-        { new: true }
+        { returnDocument: 'after' }
     );
 
     if (!updated) throw securityError('Invalid or expired reset authorization');
@@ -204,6 +212,7 @@ const completePasswordReset = async (token, password) => {
 };
 
 module.exports = {
+    clearReset,
     RESET_SECURITY,
     generateResetOtp,
     issueResetChallenge,

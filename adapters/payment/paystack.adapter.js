@@ -377,11 +377,9 @@ class PaystackAdapter extends BasePaymentAdapter {
                 const safe = { ref: reference, httpStatus: response && response.status };
                 if (resData) {
                     safe.topStatus = resData.status;
-                    safe.message = resData.message;
                 }
                 const d = resData && resData.data;
                 safe.dataStatus = d && d.status;
-                safe.gatewayResponse = d && d.gateway_response;
                 safe.amountKobo = d && d.amount;
                 safe.currency = d && d.currency;
                 safe.paidAt = d && d.paid_at;
@@ -389,7 +387,7 @@ class PaystackAdapter extends BasePaymentAdapter {
                 console.log(`[PaystackVerify] ${JSON.stringify(safe)}`);
             }
 
-            if (!resData || !resData.status || !resData.data) {
+            if (!resData || resData.status !== true || !resData.data) {
                 // Ambiguous / not-yet-complete response (e.g. Paystack returns
                 // status:false with "The transaction was not completed" when the
                 // checkout is still pending). Treat as 'pending' — NEVER 'failed' —
@@ -400,7 +398,7 @@ class PaystackAdapter extends BasePaymentAdapter {
                     reference,
                     amount: 0,
                     currency: 'NGN',
-                    message: resData?.message || 'Paystack verification returned an incomplete response'
+                    message: 'Paystack verification returned an incomplete response'
                 };
             }
 
@@ -422,13 +420,13 @@ class PaystackAdapter extends BasePaymentAdapter {
             if (data.status === 'success') normalizedStatus = 'success';
             else if (['failed', 'declined', 'cancelled'].includes(data.status)) normalizedStatus = 'failed';
 
-            const amountNaira = (data.amount || 0) / 100;
-            const currency = (data.currency || 'NGN').toUpperCase();
+            const amountNaira = Number.isSafeInteger(data.amount) ? data.amount / 100 : 0;
+            const currency = typeof data.currency === 'string' ? data.currency.toUpperCase() : '';
 
             return {
                 success: normalizedStatus === 'success',
                 status: normalizedStatus,
-                reference: data.reference || reference,
+                reference: typeof data.reference === 'string' ? data.reference : '',
                 providerTransactionId: String(data.id || ''),
                 amount: amountNaira,
                 amountKobo: Number(data.amount),
@@ -439,8 +437,7 @@ class PaystackAdapter extends BasePaymentAdapter {
                 raw: data
             };
         } catch (err) {
-            const msg = err.response?.data?.message || err.message;
-            console.log(`[PaystackVerify] ${JSON.stringify({ ref: reference, httpStatus: err.response ? err.response.status : null, error: msg })}`);
+            console.warn('[PaystackVerify] Verification unavailable', err.response?.status || 'no response');
             // Transport / provider error (timeout, 5xx, network). Never classify as
             // terminal 'failed' — the transaction may still complete server-side, and
             // treating it as failed permanently would block a later recovery/credit.
@@ -450,7 +447,7 @@ class PaystackAdapter extends BasePaymentAdapter {
                 reference,
                 amount: 0,
                 currency: 'NGN',
-                message: `Paystack verify error: ${msg}`
+                message: 'Paystack verify error: payment confirmation pending'
             };
         }
     }

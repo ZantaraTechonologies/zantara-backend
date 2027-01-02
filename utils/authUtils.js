@@ -6,11 +6,11 @@ const generateToken = (user, expiresIn = '7d') => {
 };
 
 const cookieOpts = () => {
-    const isProd = process.env.NODE_ENV === 'production';
+    const secure = ['staging', 'production'].includes(String(process.env.NODE_ENV).trim().toLowerCase());
     return {
         httpOnly: true,
-        secure: isProd,                 // Render/HTTPS => true
-        sameSite: isProd ? 'none' : 'lax',
+        secure,
+        sameSite: 'lax',
         path: '/',                      // IMPORTANT
         // domain: '.yourdomain.com',   // only if you serve on a custom domain with subdomains
     };

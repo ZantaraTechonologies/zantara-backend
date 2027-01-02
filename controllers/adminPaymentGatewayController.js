@@ -11,6 +11,7 @@ const AuditLog = require('../models/AuditLog')
 const paymentGatewayService = require('../services/paymentGateway.service')
 const { financialOperationsRestricted } = require('../config/stagingFinance')
 const { deployed } = require('../utils/outbound')
+const { recordDiagnostic } = require('../utils/integrationDiagnostic')
 
 function gatewayErrorMessage (error) {
   if (/audit unavailable$/i.test(error?.message || '')) return 'Gateway operation or replacement audit unavailable'
@@ -660,10 +661,12 @@ async function archiveMonnifyReservedAccountContexts (gateway, snapshot, session
  */
 const getAllGateways = async (req, res) => {
   try {
-    const gateways = await PaymentGateway.find().sort({
+    let query = PaymentGateway.find().sort({
       priority: 1,
       createdAt: 1
     })
+    if (typeof query?.select === 'function') query = query.select('+virtualAccountMutationVersion')
+    const gateways = await query
     const sanitized = gateways.map(g => sanitizePaymentGateway(g))
 
     const activeCount = sanitized.filter(g => g.status === 'active').length
@@ -1787,8 +1790,8 @@ const testGatewayConnection = async (req, res) => {
       message: success ? `Connected to ${label} successfully` : denied
         ? 'Authentication or access denied' : 'Check gateway credentials, environment and availability.'
     }
-    gateway.lastHealthCheck = nextHealthCheck
-    await gateway.save()
+    const diagnostic = await recordDiagnostic(PaymentGateway, gateway, { success })
+    if (!diagnostic) return res.status(409).json({ success: false, message: 'Gateway changed during test. Refresh and try again.' })
 
     const adminId = req.user?._id || req.user?.id
     const operatorName = req.user?.name || req.user?.email || 'SuperAdmin'
@@ -1800,7 +1803,7 @@ const testGatewayConnection = async (req, res) => {
       {
         gatewayId: gateway._id,
         name: gateway.name,
-        healthStatus: gateway.lastHealthCheck.status
+        healthStatus: diagnostic.status
       },
       success ? 'success' : 'failure',
       req
@@ -1813,7 +1816,7 @@ const testGatewayConnection = async (req, res) => {
       authenticated: success ? true : denied ? false : null,
       functional: success,
       message: nextHealthCheck.message,
-      lastHealthCheck: nextHealthCheck
+      lastHealthCheck: { ...nextHealthCheck, ...diagnostic }
     })
   } catch (error) {
     res.status(500).json({ success: false, message: 'Unable to complete gateway diagnostics.' })

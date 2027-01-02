@@ -130,6 +130,7 @@ test('HTTP access denial is reachable but never authenticated or functional', as
     const provider = { name: 'fixture', baseUrl: 'https://vendor.example', adapterType: 'universal',
         status: 'active', apiKey: encryptSecret('fixture'), metadata: {} };
     t.mock.method(Provider, 'findById', async () => provider);
+    t.mock.method(Provider, 'updateOne', async () => ({ matchedCount: 1 }));
     for (const status of [401, 403]) {
         const head = t.mock.method(axios, 'head', async () => ({ status }));
         const res = response();
@@ -179,4 +180,45 @@ test('monitoring is passive and never treats cached checks as fresh', async t =>
     assert.equal(res.body.status.vtpass, 'stale');
     assert.equal(res.body.details.liveProbePerformed, false);
     assert.equal(res.body.status.financialOperations, 'restricted_in_staging');
+    vendor.status = 'inactive';
+    await getSystemStatus({}, res);
+    assert.equal(res.body.status.vtpass, 'inactive');
+    vendor.status = 'maintenance';
+    await getSystemStatus({}, res);
+    assert.equal(res.body.status.vtpass, 'unavailable');
+    vendor.status = 'active';
+    vendor.apiKey = 'enc:v1:invalid';
+    await getSystemStatus({}, res);
+    assert.equal(res.body.status.vtpass, 'unhealthy');
+});
+
+test('public restriction indication uses the server policy and exposes no credentials', async t => {
+    staging(t);
+    t.mock.method(require('../services/settings.service'), 'getSetting', async (key, fallback) => fallback);
+    const handler = require('../routes/settings').stack.find(layer => layer.route?.path === '/public').route.stack[0].handle;
+    const res = response();
+    await handler({}, res);
+    assert.equal(res.body.data.FINANCIAL_OPERATIONS_RESTRICTED, true);
+    assert.doesNotMatch(JSON.stringify(res.body), /MONGO_URI|PAYMENT_GATEWAY|SECRET|ENCRYPTION_KEY/);
+    process.env.NODE_ENV = 'production';
+    await handler({}, res);
+    assert.equal(res.body.data.FINANCIAL_OPERATIONS_RESTRICTED, false);
+});
+
+test('editing one supported provider field retains private historical metadata without exposing it', async t => {
+    const doc = { _id: 'fixture', adapterType: 'universal', metadata: { legacyPrivate: 'omitted',
+        balanceBody: { email: 'fixture@example.test' }, queryBody: { channel: 'web' } },
+        markModified() {}, async save() {} };
+    t.mock.method(Provider, 'findById', async () => doc);
+    t.mock.method(require('../models/Transaction'), 'countDocuments', async () => 0);
+    t.mock.method(require('../services/broadbandReadiness.service'), 'assertProviderMutationSafe', async () => {});
+    t.mock.method(require('../models/AuditLog'), 'create', async () => {});
+    const res = response();
+    await require('../controllers/providerController').updateProvider({ params: { id: 'fixture' }, headers: {},
+        user: { id: 'fixture' }, body: { metadata: { balancePath: 'account.balance' } } }, res);
+    assert.equal(res.statusCode, 200);
+    assert.equal(doc.metadata.legacyPrivate, 'omitted');
+    assert.equal(res.body.data.metadata.legacyPrivate, undefined);
+    assert.equal(doc.metadata.balancePath, 'account.balance');
+    assert.equal(doc.metadata.queryBody.channel, 'web');
 });

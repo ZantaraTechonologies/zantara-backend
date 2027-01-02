@@ -77,7 +77,7 @@ class BroadbandService {
             throw serviceError('PIN is required', 400, 'TRANSACTION_PIN_REQUIRED');
         }
         try {
-            await pinService.verifyPin(user._id || user.id, request.pin);
+            await pinService.verifyPin(user._id || user.id, request.pin, { enforceLockout: true });
         } catch (error) {
             const safe = resolveCustomerError(error, { allowedCodes: PIN_ERROR_CODES });
             if (safe) throw createControlledBroadbandError(safe.message, safe.statusCode, error.code);

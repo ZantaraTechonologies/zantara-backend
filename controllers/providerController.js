@@ -4,6 +4,7 @@ const Transaction = require('../models/Transaction');
 const providerService = require('../services/provider.service');
 const { encryptSecret } = require('../utils/crypto');
 const { connectionFailure } = require('../utils/providerConnection');
+const { recordDiagnostic } = require('../utils/integrationDiagnostic');
 const { providerBase, transportOptions } = require('../utils/outbound');
 const {
     serializeProvider,
@@ -142,7 +143,7 @@ const updateProvider = async (req, res) => {
 
         if (metadata) {
             // Merge supported metadata so editing one field does not delete unrelated configuration.
-            const currentMeta = provider.metadata instanceof Map ? Object.fromEntries(provider.metadata) : (provider.metadata || {});
+            const currentMeta = provider.metadata instanceof Map ? Object.fromEntries(provider.metadata) : { ...provider.metadata };
             const metadataPatch = {};
             for (const [key, value] of Object.entries(metadata)) {
                 if (!ALLOWED_METADATA_KEYS.has(key)) throw new Error(`Unsupported metadata key: '${key}'`);
@@ -153,7 +154,8 @@ const updateProvider = async (req, res) => {
             const knownMetadata = Object.fromEntries(
                 Object.entries(merged).filter(([key]) => ALLOWED_METADATA_KEYS.has(key))
             );
-            provider.metadata = validateMetadata(knownMetadata);
+            // Historic/private keys are never accepted from the client but must survive an unrelated edit.
+            provider.metadata = { ...merged, ...validateMetadata(knownMetadata) };
             provider.markModified('metadata');
         }
 
@@ -273,13 +275,18 @@ const testProviderConnection = async (req, res) => {
         const provider = await Provider.findById(id);
         if (!provider) return res.status(404).json({ success: false, message: 'Provider not found' });
 
-        const adapter = await providerService.getAdapterInstance(provider.name, { providerId: id, allowInactive: true });
+        const respond = async result => {
+            const lastDiagnostic = await recordDiagnostic(Provider, provider, result);
+            if (!lastDiagnostic) return res.status(409).json({ success: false, message: 'Provider changed. Refresh and retry.' });
+            return res.json({ ...result, lastDiagnostic });
+        };
         const rawMeta = provider.metadata instanceof Map ? Object.fromEntries(provider.metadata) : (provider.metadata || {});
         const hasBalanceConfigured = provider.adapterType === 'vtpass' || provider.adapterType === 'vas2nets' || Boolean(rawMeta.balanceUrl);
         const mode = hasBalanceConfigured ? 'balance' : rawMeta.variationsUrl ? 'variations' : 'ping';
 
-        let failure;
+        let failure, adapter;
         try {
+            adapter = await providerService.getAdapterInstance(provider.name, { providerId: id, allowInactive: true });
             if (mode === 'ping') {
                 const axios = require('axios');
                 const origin = providerBase(provider.baseUrl).origin;
@@ -292,7 +299,7 @@ const testProviderConnection = async (req, res) => {
                         ? `Connection successful (Vendor balance responded: ₦${Number(result.balance).toLocaleString()})`
                         : 'Connection successful (Service variations endpoint responded)';
                     const authenticated = mode === 'balance' && (provider.adapterType !== 'universal' || !!rawMeta.authHeaderName);
-                    return res.json({ success: true, mode, message, reachable: true, authenticated: authenticated || null, functional: true });
+                    return respond({ success: true, mode, message, reachable: true, authenticated: authenticated || null, functional: true });
                 }
                 failure = connectionFailure(adapter, { status: result.upstreamStatus, message: result.message });
             }
@@ -301,7 +308,7 @@ const testProviderConnection = async (req, res) => {
         }
 
         const prefix = failure.upstreamStatus ? `Upstream HTTP ${failure.upstreamStatus}: ` : '';
-        res.json({ ...failure, mode, message: prefix + failure.message });
+        await respond({ ...failure, mode, message: prefix + failure.message });
     } catch {
         res.status(500).json({ success: false, message: 'Could not initialise provider connection test' });
     }

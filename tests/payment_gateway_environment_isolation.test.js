@@ -315,6 +315,16 @@ test('a connected database named test resolves the development fence to test', t
   assert.equal(resolveCustomerFundingEnvironment(), 'test')
 })
 
+test('production refuses TEST adapters including archived administrative snapshots', t => {
+  withEnvironmentValues(t, { NODE_ENV: 'production', PAYMENT_GATEWAY_REQUIRE_LIVE: 'true', PAYMENT_GATEWAY_ENVIRONMENT: 'live' })
+  for (const code of ['paystack', 'monnify', 'flutterwave']) {
+    const testGateway = { code, adapterType: code, environment: 'test', publicKey: 'pk_test_fixture', secretKey: 'sk_test_fixture' }
+    assert.throws(() => paymentGatewayService.getAdapterInstance(testGateway), { code: 'PAYMENT_GATEWAY_RUNTIME_ENVIRONMENT_MISMATCH' })
+    assert.throws(() => paymentGatewayService.getAdapterInstance({ ...testGateway, environment: 'live' }), { code: 'PAYMENT_GATEWAY_RUNTIME_ENVIRONMENT_MISMATCH' })
+  }
+  assert.throws(() => paymentGatewayService._assertSettlementEnvironment({ type: 'gateway_test', gatewayConfigSnapshot: { environment: 'test' } }))
+})
+
 test('production rejects an explicit test payment environment', t => {
   withEnvironmentValues(t, {
     NODE_ENV: 'production',

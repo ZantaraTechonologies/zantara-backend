@@ -6,6 +6,26 @@ const express = require('express');
 const securityHeaders = require('../middlewares/securityHeaders');
 const publicRoutes = require('../routes');
 const { validateRuntimeConfiguration } = require('../config/runtime');
+const { assertProductionConfiguration } = require('../config/production');
+
+test('production rejects non-live or unpinned Atlas targets, TLS downgrade, wildcard origins and reused secrets', () => {
+    const env = { NODE_ENV: 'production', ENABLE_DIVIDEND_CRON: 'false', ENABLE_TRANSACTION_RETRY_CRON: 'false',
+        CLIENT_BASE_URL: 'https://zantara.com.ng', CORS_ORIGIN: 'https://zantara.com.ng', PAYMENT_GATEWAY_REQUIRE_LIVE: 'true',
+        PRODUCTION_ATLAS_HOST: 'live.example.mongodb.net', MONGO_URI: 'mongodb+srv://live.example.mongodb.net/zantara_live?w=majority',
+        MAIL_USER: 'noreply@example.test', MAIL_PASS: 'fixture', JWT_SECRET: 'a'.repeat(32), RESET_OTP_SECRET: 'b'.repeat(32),
+        PHONE_OTP_SECRET: 'c'.repeat(32), EMAIL_OTP_SECRET: 'd'.repeat(32), PROVIDER_CREDENTIAL_ENCRYPTION_KEY: 'e'.repeat(64) };
+    const check = (patch, db = 'zantara_live') => {
+        const config = { ...env, ...patch };
+        assertProductionConfiguration(validateRuntimeConfiguration(config), db, config);
+    };
+    assert.doesNotThrow(() => check({}));
+    for (const db of ['test', 'testing', 'zantara_test', 'zantara-staging', 'dev']) assert.throws(() => check({}, db));
+    for (const patch of [{ PRODUCTION_ATLAS_HOST: '' }, { PRODUCTION_ATLAS_HOST: 'other.example.mongodb.net' },
+        { MONGO_URI: `${env.MONGO_URI}&tls=false` }, { MONGO_URI: `${env.MONGO_URI}&tlsAllowInvalidCertificates=true` },
+        { JWT_SECRET: 'short' }, { RESET_OTP_SECRET: env.JWT_SECRET }, { CORS_ORIGIN: 'https://*.zantara.com.ng' }]) {
+        assert.throws(() => check(patch));
+    }
+});
 
 test('binding defaults preserve hosting behavior and reject invalid ports and addresses', () => {
     const defaults = validateRuntimeConfiguration({});

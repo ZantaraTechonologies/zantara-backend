@@ -102,8 +102,8 @@ function sanitizePaymentGateway(gateway) {
         supportedChannels: doc.supportedChannels || [],
         virtualAccounts: virtualAccountCapability(doc.adapterType || doc.code, doc.code),
         metadata: safeGatewayMetadata(doc, credentials),
-        lastHealthCheck: {
-            status: checkedAt && ['online', 'offline'].includes(doc.lastHealthCheck.status) ? doc.lastHealthCheck.status : 'unknown',
+        lastHealthCheck: require('./integrationDiagnostic').diagnosticView(doc) || {
+            status: 'unknown', lastSuccessAt: null,
             checkedAt, freshness: checkedAt ? 'stale' : 'unverified'
         },
         createdAt: doc.createdAt,

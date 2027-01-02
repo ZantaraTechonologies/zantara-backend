@@ -1,5 +1,7 @@
 # Zantara Fintech Backend
 
+For live provisioning, required Atlas host pin and indexes, PM2, Nginx and rollback, use [the Truehost release guide](PRODUCTION.md). `npm run test:replica` starts a temporary local MongoDB replica set using `MONGOD_BINARY` (or `mongod` on PATH); it never accepts a database URI.
+
 A **secure, high‑integrity VTU and digital payments backend** designed for wallet-based financial services.  
 Zantara powers airtime purchases, data bundles, electricity payments, cable subscriptions, exam PIN sales, and wallet operations while maintaining **strict financial traceability and safety controls**.
 
@@ -219,7 +221,7 @@ Use `.env.example` as a template. Inject secrets per environment or keep a priva
 ```dotenv
 NODE_ENV=staging
 HOST=127.0.0.1
-PORT=8000
+PORT=8001
 MONGO_DB_NAME=zantara_staging
 EXPECTED_DB_NAME=zantara_staging
 CLIENT_BASE_URL=https://staging.example.com
@@ -239,6 +241,7 @@ ENABLE_TRANSACTION_RETRY_CRON=false
 NODE_ENV=production
 HOST=127.0.0.1
 PORT=8000
+PRODUCTION_ATLAS_HOST=<production-cluster>.<atlas-id>.mongodb.net
 MONGO_DB_NAME=zantara_production
 EXPECTED_DB_NAME=zantara_production
 CLIENT_BASE_URL=https://app.example.com

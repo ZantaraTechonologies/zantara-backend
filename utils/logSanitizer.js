@@ -1,5 +1,5 @@
 const SENSITIVE_ROUTE_TOKEN = /(\/(?:api\/auth\/)?(?:reset-password|verify-email)\/)[^/?\s]+/gi;
-const SENSITIVE_REQUEST_KEY = /(authorization|password|pin|otp|pushToken|token)/i;
+const SENSITIVE_REQUEST_KEY = /(authorization|password|pin|otp|token|secret|api[-_]?key|public[-_]?key|credential|signature)/i;
 
 const sanitizeUrl = value => String(value || '').replace(SENSITIVE_ROUTE_TOKEN, '$1[REDACTED]');
 

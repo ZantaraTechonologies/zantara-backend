@@ -42,6 +42,7 @@ function setup(t, overrides = {}) {
     };
     provider.metadata = new Map(Object.entries(sanitizeMetadata(validateMetadata(provider.metadata))));
     t.mock.method(Provider, 'findById', async () => provider);
+    t.mock.method(Provider, 'updateOne', async () => ({ matchedCount: 1 }));
     return provider;
 }
 

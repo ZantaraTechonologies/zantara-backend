@@ -96,6 +96,7 @@ const paymentGatewaySchema = new mongoose.Schema({
         type: mongoose.Schema.Types.Mixed,
         default: {}
     },
+    lastDiagnostic: require('../utils/integrationDiagnostic').diagnosticFields,
     lastHealthCheck: {
         status: {
             type: String,

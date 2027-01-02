@@ -30,7 +30,7 @@ const runtimeConfiguration = validateRuntimeConfiguration()
 
 const app = express()
 
-app.set('trust proxy', 1) // One trusted reverse proxy (Nginx or hosting platform)
+app.set('trust proxy', runtimeConfiguration.host === '127.0.0.1' ? 'loopback' : 1)
 
 // Middlewares that don't touch the request body payload
 const cookieParser = require('cookie-parser')
@@ -89,7 +89,7 @@ app.post('/webhooks/flutterwave', requireFinancialOperations, flutterwaveWebhook
 const isProduction = runtimeConfiguration.nodeEnv === 'production'
 morgan.token('url', req => {
   const url = req.originalUrl || req.url || ''
-  return sanitizeUrl(url)
+  return sanitizeUrl(url.split('?')[0])
 })
 app.use(morgan(isProduction ? 'combined' : 'dev'))
 
@@ -204,10 +204,12 @@ const expectedDatabaseName = validateDatabaseTargetConfiguration({
   expectedDatabaseName: process.env.EXPECTED_DB_NAME,
   nodeEnv: runtimeConfiguration.nodeEnv
 })
+require('./config/production').assertProductionConfiguration(runtimeConfiguration, expectedDatabaseName)
 const databaseConnectionOptions = databaseTargetConnectionOptions({
   mongoUri: MONGOURI,
   databaseName: process.env.MONGO_DB_NAME
 })
+if (isProduction) Object.assign(databaseConnectionOptions, { autoIndex: false, autoCreate: false })
 
 mongoose
   .connect(MONGOURI, databaseConnectionOptions)
@@ -219,6 +221,7 @@ mongoose
       expectedDatabaseName
     )
     resolveCustomerFundingEnvironment()
+    if (isProduction) await require('./config/production').assertFinancialIndexes()
 
     await require('./services/onboardingConfig.service').initialize()
 
@@ -226,7 +229,9 @@ mongoose
       runtimeConfiguration.nodeEnv === 'production' ||
       runtimeConfiguration.nodeEnv === 'staging'
     ) {
-      await require('./services/paymentGateway.service').assertDatabaseManagedPaystackReady()
+      const gateways = require('./services/paymentGateway.service')
+      await gateways.assertDatabaseManagedPaystackReady()
+      if (isProduction) await gateways.assertActiveProductionGateways()
     }
 
     if (gracefulShutdown.isShuttingDown()) return

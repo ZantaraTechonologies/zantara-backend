@@ -106,23 +106,22 @@ class FlutterwaveAdapter extends BasePaymentAdapter {
             return {
                 success: isSuccess,
                 status: isSuccess ? 'success' : (isFailed ? 'failed' : 'pending'),
-                reference: data.tx_ref || reference,
+                reference: typeof data.tx_ref === 'string' ? data.tx_ref : '',
                 providerTransactionId: String(data.id || ''),
                 amount: Number(data.amount || 0),
-                currency: (data.currency || 'NGN').toUpperCase(),
+                currency: typeof data.currency === 'string' ? data.currency.toUpperCase() : '',
                 message: data.processor_response || resData.message || '',
                 metadata: data.meta,
                 raw: data
             };
         } catch (err) {
-            const msg = err.response?.data?.message || err.message;
             return {
                 success: false,
                 status: 'pending',
                 reference,
                 amount: 0,
                 currency: 'NGN',
-                message: `Flutterwave verify error: ${msg}`
+                message: 'Flutterwave verification unavailable; confirmation pending'
             };
         }
     }

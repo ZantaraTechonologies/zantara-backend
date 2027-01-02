@@ -282,6 +282,7 @@ function test(name, fn) {
                 assert.strictEqual(res.statusCode, 200);
                 assert.deepStrictEqual(capturedUpdate, {
                     $set: { role: 'agent', roles: ['agent'] },
+                    $unset: require('../services/passwordReset.service').clearReset,
                     $inc: { authVersion: 1 }
                 });
             });
@@ -320,6 +321,7 @@ function test(name, fn) {
                 assert.strictEqual(changedRes.statusCode, 200);
                 assert.deepStrictEqual(capturedUpdate, {
                     $set: { status: false },
+                    $unset: require('../services/passwordReset.service').clearReset,
                     $inc: { authVersion: 1 }
                 });
             });

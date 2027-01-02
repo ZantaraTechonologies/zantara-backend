@@ -183,7 +183,7 @@ function resetMocks() {
 
     walletService.debit = async (owner, amount, reference, source, transactionId) => {
         walletDebits.push({ owner, amount, reference, source, transactionId });
-        ledgerEntries.push({ transactionId, entryType: 'debit', amount, userId: owner });
+        ledgerEntries.push({ transactionId, reference, entryType: 'debit', amount, userId: owner });
     };
     walletService.credit = async (owner, amount, reference, source, transactionId) => {
         walletCredits.push({ owner, amount, reference, source, transactionId });
@@ -559,7 +559,7 @@ async function run() {
             providerOutcome: 'pending',
         });
         transactions.push(tx);
-        ledgerEntries.push({ transactionId: tx._id, entryType: 'debit', amount: 102 });
+        ledgerEntries.push({ transactionId: tx._id, reference: tx.refId, userId, entryType: 'debit', amount: 102 });
         const response = { outcome: 'definitive_failure', success: false, status: 'failed', message: 'Rejected', raw: { status: 'failed' } };
         await purchaseService.resolveExistingTransaction(tx._id, response);
         await purchaseService.resolveExistingTransaction(tx._id, response);

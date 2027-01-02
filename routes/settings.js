@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const settingsService = require('../services/settings.service');
+const { financialOperationsRestricted } = require('../config/stagingFinance');
 
 /**
  * GET /api/settings/public
@@ -28,6 +29,7 @@ router.get('/public', async (req, res) => {
         res.json({
             success: true,
             data: {
+                FINANCIAL_OPERATIONS_RESTRICTED: financialOperationsRestricted(),
                 SITE_NAME: siteName,
                 SUPPORT_EMAIL: supportEmail || undefined,
                 SUPPORT_PHONE: supportPhone || undefined,
@@ -40,7 +42,7 @@ router.get('/public', async (req, res) => {
             }
         });
     } catch (error) {
-        res.status(500).json({ success: false, message: error.message });
+        res.status(500).json({ success: false, message: 'Public settings unavailable' });
     }
 });
 
